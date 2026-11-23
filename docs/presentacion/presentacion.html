@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Engram-mejorado — el sistema a través del microscopio</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400..700&family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<!--
+  Presentación del diseño por niveles de zoom (issue #37).
+  Navegación: ← → / espacio / clic. Inicio y Fin. Tecla "f": pantalla completa.
+  Imprimir (Ctrl+P, horizontal, sin márgenes) genera un PDF de una diapositiva por página.
+  Fuente de verdad: docs/diseno.md y docs/adr/. Si el diseño cambia, se actualiza también aquí.
+-->
+<style>
+:root {
+  --ink: #12182B; --night2: #1B2440; --paper: #F6F4EF; --paper2: #ECE8DF; --line: #D6D0C4;
+  --teal: #2BB3A3; --teal-ink: #1B7268; --orange: #F28C38; --orange-ink: #A4501A;
+  --body: #4A5568; --body-dark: #B7C2D3; --text-dark: #E8ECF2;
+  --head: 'Space Grotesk', Arial, sans-serif; --text: 'Inter', Arial, sans-serif; --mono: 'JetBrains Mono', 'Courier New', monospace;
+}
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; background: #0B0F1C; overflow: hidden; font-family: var(--text); }
+#stage { position: absolute; left: 50%; top: 50%; width: 1920px; height: 1080px; transform-origin: center center; }
+section {
+  position: absolute; inset: 0; width: 1920px; height: 1080px; padding: 128px 128px 160px;
+  background: var(--paper); color: var(--body); display: none; flex-direction: column; gap: 40px;
+}
+section.active { display: flex; }
+section.dark { background: var(--ink); color: var(--body-dark); }
+section.alt { background: var(--paper2); }
+section.accent { background: var(--teal); color: var(--ink); }
+
+h1 { font-family: var(--head); font-size: 112px; font-weight: 700; line-height: 1.02; color: var(--ink); letter-spacing: -2px; }
+h2 { font-family: var(--head); font-size: 64px; font-weight: 600; line-height: 1.08; color: var(--ink); }
+h3 { font-family: var(--head); font-size: 30px; font-weight: 600; line-height: 1.2; color: var(--ink); }
+p, li { font-size: 30px; line-height: 1.4; }
+section.dark h1, section.dark h2, section.dark h3 { color: var(--text-dark); }
+code, .mono { font-family: var(--mono); font-size: 0.9em; }
+
+.eyebrow { font-family: var(--mono); font-size: 24px; font-weight: 600; letter-spacing: 3px; color: var(--teal-ink); }
+section.dark .eyebrow { color: var(--teal); }
+section.accent .eyebrow { color: var(--ink); }
+.lead { font-size: 36px; line-height: 1.35; max-width: 1440px; }
+.small { font-size: 24px; line-height: 1.4; }
+.hl { color: var(--orange-ink); font-weight: 600; }
+section.dark .hl { color: var(--orange); }
+.spacer { flex: 1; }
+
+/* Indicador de lente */
+.lens { position: absolute; top: 52px; right: 128px; display: flex; align-items: center; gap: 24px; }
+.lens-l { font-family: var(--mono); font-size: 24px; font-weight: 600; letter-spacing: 2px; color: var(--teal-ink); }
+section.dark .lens-l { color: var(--teal); }
+.dots { display: flex; gap: 10px; align-items: center; }
+.dot { width: 18px; height: 18px; border-radius: 50%; background: var(--line); }
+section.dark .dot { background: var(--night2); }
+.dot.past { background: #9FD9D1; }
+section.dark .dot.past { background: #2E5E66; }
+section .dot.on, section.dark .dot.on { width: 30px; height: 30px; background: var(--teal); }
+
+/* Pie */
+.foot { position: absolute; bottom: 64px; left: 128px; right: 128px; display: flex; justify-content: space-between; font-size: 24px; color: var(--body); }
+section.dark .foot { color: var(--body-dark); }
+.foot p { font-size: 24px; }
+.foot .pg { font-family: var(--mono); }
+
+/* Tarjetas */
+.row { display: flex; gap: 32px; align-items: stretch; }
+.grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
+.card { flex: 1; background: #FBFAF7; border: 2px solid var(--line); border-radius: 20px; padding: 30px 34px; display: flex; flex-direction: column; gap: 12px; }
+section.alt .card { background: var(--paper); }
+section.dark .card { background: var(--night2); border-color: #2C3757; }
+.card .tag { font-family: var(--mono); font-size: 24px; font-weight: 600; color: var(--teal-ink); }
+section.dark .card .tag { color: var(--teal); }
+.card .txt { font-size: 26px; line-height: 1.4; }
+.card.hot { border-color: var(--orange); }
+.card.cool { border-color: var(--teal); }
+.card ul { padding-left: 30px; } .card li { font-size: 26px; }
+
+/* Diagramas */
+.flow { display: flex; align-items: center; gap: 20px; }
+.box { background: #FBFAF7; border: 2px solid var(--line); border-radius: 16px; padding: 22px 26px; display: flex; flex-direction: column; gap: 6px; align-items: center; text-align: center; }
+section.dark .box { background: var(--night2); border-color: #2C3757; }
+.box .bt { font-family: var(--head); font-size: 30px; font-weight: 600; color: var(--ink); }
+section.dark .box .bt { color: var(--text-dark); }
+.box .bs { font-size: 24px; }
+.box.core { border-color: var(--teal); background: #E3F4F1; }
+section.dark .box.core { background: #14353A; border-color: var(--teal); }
+.box.warn { border-color: var(--orange); background: #FCEBDD; }
+.arr { font-family: var(--head); font-size: 48px; color: var(--teal-ink); font-weight: 700; }
+section.dark .arr { color: var(--teal); }
+.arr.o { color: var(--orange-ink); }
+
+table { border-collapse: collapse; width: 100%; font-size: 26px; }
+th { text-align: left; font-family: var(--head); font-size: 26px; color: var(--ink); padding: 14px 18px; border-bottom: 3px solid var(--teal); }
+section.dark th { color: var(--text-dark); }
+td { padding: 14px 18px; border-bottom: 1px solid var(--line); vertical-align: top; }
+section.dark td { border-bottom-color: #2C3757; }
+
+/* Entrada escalonada */
+@keyframes rise { from { opacity: 0; transform: translateY(24px); } to { opacity: 1; transform: none; } }
+section.active .in { animation: rise 520ms ease-out both; animation-delay: calc(var(--i, 0) * 110ms); }
+@media (prefers-reduced-motion: reduce) { section.active .in { animation: none; } }
+
+#hint { position: fixed; bottom: 10px; right: 16px; font: 13px var(--mono); color: #5B6785; }
+
+@media print {
+  @page { size: 1920px 1080px; margin: 0; }
+  html, body { overflow: visible; height: auto; background: none; }
+  #stage { position: static; transform: none !important; width: auto; height: auto; }
+  section { display: flex !important; position: relative; page-break-after: always; break-after: page; }
+  .in { animation: none !important; }
+  #hint { display: none; }
+}
+</style>
+</head>
+<body>
+<div id="stage">
+
+<!-- ═════════════ PORTADA ═════════════ -->
+<section class="dark" style="justify-content:center">
+  <svg aria-label="Lentes concéntricas de un microscopio" style="position:absolute; left:1180px; top:190px" width="700" height="700" viewBox="0 0 700 700"><circle cx="350" cy="350" r="330" fill="none" stroke="#1B2440" stroke-width="28"/><circle cx="350" cy="350" r="262" fill="none" stroke="#21304F" stroke-width="22"/><circle cx="350" cy="350" r="200" fill="none" stroke="#2E5E66" stroke-width="18"/><circle cx="350" cy="350" r="144" fill="none" stroke="#2B8E84" stroke-width="14"/><circle cx="350" cy="350" r="94" fill="none" stroke="#2BB3A3" stroke-width="10"/><circle cx="350" cy="350" r="50" fill="#F28C38"/></svg>
+  <p class="eyebrow in" style="--i:0">DISEÑO · M0 · 2026</p>
+  <h1 class="in" style="--i:1; width:1050px">El sistema a través del microscopio</h1>
+  <p class="lead in" style="--i:2; width:980px">Siete lentes para entender Engram-mejorado: desde qué es y para qué sirve, hasta cómo funciona cada plugin.</p>
+  <p class="small in" style="--i:3">Nombre del proyecto provisional (#5) · Fuente de verdad: <code>docs/diseno.md</code></p>
+</section>
+
+<!-- ═════════════ MAPA ═════════════ -->
+<section class="dark" data-deep="Cada lente indica abajo dónde profundizar">
+  <p class="eyebrow">CÓMO LEER ESTA PRESENTACIÓN</p>
+  <h2>Cada lente acerca un poco más</h2>
+  <table class="in" style="--i:1">
+    <tr><th style="width:12%">Lente</th><th style="width:28%">Qué vemos</th><th>Pregunta que responde</th></tr>
+    <tr><td class="mono">0</td><td>Vista de satélite</td><td>¿Qué es y qué problema resuelve?</td></tr>
+    <tr><td class="mono">1</td><td>Los dispositivos</td><td>¿Cómo se relacionan Linux, Windows y macOS?</td></tr>
+    <tr><td class="mono">2</td><td>Un dispositivo</td><td>¿Qué pasa dentro de una máquina cuando llega algo?</td></tr>
+    <tr><td class="mono">3</td><td>El servicio</td><td>¿Cómo está construido el programa?</td></tr>
+    <tr><td class="mono">4</td><td>El núcleo</td><td>¿Qué hace la parte que nunca cambia?</td></tr>
+    <tr><td class="mono">5</td><td>Los plugins</td><td>¿Qué hace cada pieza enchufable?</td></tr>
+    <tr><td class="mono">6</td><td>La seguridad</td><td>¿Cómo nos protegemos en todos los niveles?</td></tr>
+  </table>
+</section>
+
+<!-- ═════════════ LENTE 0 ═════════════ -->
+<section class="accent" data-lens="0" data-lens-name="VISTA DE SATÉLITE" data-deep="docs/diseno.md §1 Visión" style="justify-content:center">
+  <p class="eyebrow">QUÉ ES</p>
+  <h1 class="in" style="--i:0; font-size:88px; max-width:1500px">Pasar el contexto de un agente a otro, entre máquinas, como un relevo de turno.</h1>
+  <p class="lead in" style="--i:1; color:#12182B">Memoria persistente para agentes de programación que viaja entre tus dispositivos cuando tú lo pides, y les permite hablar entre ellos mientras trabajan a la vez.</p>
+</section>
+
+<section data-lens="0" data-lens-name="VISTA DE SATÉLITE" data-deep="docs/diseno.md §1 · ADR 0002, 0003">
+  <p class="eyebrow">EL CASO DE USO QUE LO ORIGINA</p>
+  <h2>Programo en Linux, necesito compilar en Windows</h2>
+  <div class="row">
+    <div class="card in" style="--i:1"><p class="tag">1 · TRASPASO</p><h3>Linux envía su contexto</h3><p class="txt">El agente de Linux redacta un parte: qué hacía, cómo se compila, qué falló. Lo envía a Windows.</p></div>
+    <div class="card in" style="--i:2"><p class="tag">2 · CONTINUIDAD</p><h3>Windows sabe por dónde ir</h3><p class="txt">El agente de Windows lee el parte y sigue el trabajo sin que tengas que explicarle nada.</p></div>
+    <div class="card in" style="--i:3"><p class="tag">3 · COORDINACIÓN</p><h3>Trabajan a la vez y se avisan</h3><p class="txt">«¿Compila la rama X?» — «Sí, pero falla el test Y». Mensajes entre agentes, cuando los necesitan.</p></div>
+  </div>
+  <p class="in" style="--i:4">Funciona igual <span class="hl">en cualquier dirección</span>: Windows → Linux, macOS → Windows… Todos los dispositivos son iguales.</p>
+</section>
+
+<!-- ═════════════ LENTE 1 ═════════════ -->
+<section data-lens="1" data-lens-name="LOS DISPOSITIVOS" data-deep="docs/diseno.md D1, D8 · ADR 0001, 0008">
+  <p class="eyebrow">PARES SIMÉTRICOS SOBRE TAILSCALE</p>
+  <h2>Cada dispositivo es dueño de su memoria</h2>
+  <div class="flow in" style="--i:1; justify-content:center; gap:28px">
+    <div class="box" style="width:360px"><p class="bt">💻 Linux</p><p class="bs">memoria propia</p></div>
+    <p class="arr">⇄</p>
+    <div class="box core" style="width:420px"><p class="bt">🔒 Red Tailscale</p><p class="bs">descubrimiento · NAT · cifrado WireGuard · identidad</p></div>
+    <p class="arr">⇄</p>
+    <div class="box" style="width:360px"><p class="bt">🖥️ Windows</p><p class="bs">memoria propia</p></div>
+  </div>
+  <div class="flow in" style="--i:2; justify-content:center">
+    <p class="arr">⇅</p>
+  </div>
+  <div class="flow in" style="--i:2; justify-content:center; margin-top:-30px">
+    <div class="box" style="width:360px"><p class="bt">🍎 macOS</p><p class="bs">memoria propia</p></div>
+  </div>
+  <p class="small in" style="--i:3">Sin servidor central. Tailscale (ya instalado en cada máquina) resuelve lo difícil del P2P y nos dice <b>quién</b> envía cada cosa. Primero tus dispositivos; el modelo ya está preparado para tu equipo.</p>
+</section>
+
+<section class="alt" data-lens="1" data-lens-name="LOS DISPOSITIVOS" data-deep="docs/diseno.md D2 · ADR 0002">
+  <p class="eyebrow">LA DECISIÓN QUE LO CAMBIA TODO</p>
+  <h2>No replicamos: enviamos y conversamos</h2>
+  <div class="grid2">
+    <div class="card hot in" style="--i:1"><p class="tag" style="color:#A4501A">✗ REPLICAR (ENGRAM)</p><h3>Copias idénticas en todas partes</h3>
+      <ul><li>Fusionar bases que cambian a la vez</li><li>«El último en escribir gana»</li><li>Ediciones perdidas, borrados que resucitan</li><li>~18.000 líneas de sincronización</li></ul></div>
+    <div class="card cool in" style="--i:2"><p class="tag">✓ NUESTRO MODELO</p><h3>Traspaso + mensajes</h3>
+      <ul><li>Te paso lo que sé (una copia)</li><li>Luego hablamos cuando haga falta</li><li>Nada que fusionar: cero conflictos</li><li>Como colaboran dos personas</li></ul></div>
+  </div>
+  <p class="in" style="--i:3">«No comuniques compartiendo memoria; <span class="hl">comparte memoria comunicándote</span>.» — proverbio de Go</p>
+</section>
+
+<!-- ═════════════ LENTE 2 ═════════════ -->
+<section data-lens="2" data-lens-name="UN DISPOSITIVO" data-deep="docs/diseno.md §4.1, D9 · ADR 0009">
+  <p class="eyebrow">DENTRO DE UNA MÁQUINA</p>
+  <h2>Un servicio residente que siempre escucha</h2>
+  <div class="flow in" style="--i:1">
+    <div class="box" style="width:330px"><p class="bt">🤖 Claude Code</p><p class="bs">el agente</p></div>
+    <p class="arr">⇄</p>
+    <div class="box" style="width:200px"><p class="bt">MCP</p><p class="bs">el idioma común</p></div>
+    <p class="arr">⇄</p>
+    <div class="box core" style="width:460px"><p class="bt">⚙️ Servicio residente</p><p class="bs">un solo ejecutable · arranca con el sistema</p></div>
+    <p class="arr">⇄</p>
+    <div class="box" style="width:300px"><p class="bt">🔒 Tailscale</p><p class="bs">otros dispositivos</p></div>
+  </div>
+  <div class="grid3">
+    <div class="card in" style="--i:2"><p class="tag">RECIBE SIN AGENTE</p><p class="txt">Guarda en el buzón aunque no haya ninguna sesión abierta.</p></div>
+    <div class="card in" style="--i:3"><p class="tag">RESPONDE SOLO</p><p class="txt">«Dame tu contexto» se contesta con el último traspaso guardado, sin despertar a ningún agente.</p></div>
+    <div class="card in" style="--i:4"><p class="tag">3 SISTEMAS</p><p class="txt"><code>systemd --user</code> · Programador de tareas · <code>launchd</code></p></div>
+  </div>
+</section>
+
+<section data-lens="2" data-lens-name="UN DISPOSITIVO" data-deep="docs/diseno.md D4, §6.4 · ADR 0004">
+  <p class="eyebrow">LA VIDA DE LO RECIBIDO</p>
+  <h2>En el origen es permanente; en el destino, volátil</h2>
+  <div class="flow in" style="--i:1; align-items:stretch">
+    <div class="box" style="flex:1"><p class="bt">📥 Llega</p><p class="bs">se guarda con su origen y el <code>boot_id</code> del arranque actual</p></div>
+    <p class="arr" style="align-self:center">→</p>
+    <div class="box" style="flex:1"><p class="bt">🔍 Se usa</p><p class="bs">se puede buscar como cualquier memoria mientras el equipo está encendido</p></div>
+    <p class="arr" style="align-self:center">→</p>
+    <div class="box warn" style="flex:1"><p class="bt">🔄 Reinicio</p><p class="bs">al arrancar, el servicio purga lo de arranques anteriores</p></div>
+  </div>
+  <div class="row">
+    <div class="card cool in" style="--i:2"><p class="tag">📌 FIJAR</p><p class="txt">¿Era valioso? («así se compila en Windows»). Se fija y pasa a memoria permanente.</p></div>
+    <div class="card in" style="--i:3"><p class="tag">¿POR QUÉ AL ARRANCAR?</p><p class="txt">El apagado no es fiable: cortes de luz, cuelgues, reinicios forzados. El arranque siempre ocurre.</p></div>
+  </div>
+</section>
+
+<section class="alt" data-lens="2" data-lens-name="UN DISPOSITIVO" data-deep="docs/diseno.md D5, §6.3 · ADR 0005">
+  <p class="eyebrow">BUZÓN PASIVO + ESCUCHA</p>
+  <h2>Nadie despierta a tu agente sin tu permiso</h2>
+  <div class="flow in" style="--i:1; align-items:stretch">
+    <div class="box" style="flex:1"><p class="bt">🧑 Tú</p><p class="bs">«Estate atento al buzón»</p></div>
+    <p class="arr" style="align-self:center">→</p>
+    <div class="box" style="flex:1"><p class="bt">⏳ <code>inbox wait</code></p><p class="bs">el agente lo lanza en segundo plano y sigue trabajando</p></div>
+    <p class="arr" style="align-self:center">→</p>
+    <div class="box" style="flex:1"><p class="bt">📨 Llega algo</p><p class="bs">el comando termina</p></div>
+    <p class="arr" style="align-self:center">→</p>
+    <div class="box core" style="flex:1"><p class="bt">🤖 Se reactiva</p><p class="bs">Claude Code despierta al agente, que lee el mensaje</p></div>
+  </div>
+  <p class="in" style="--i:2">Por defecto lo recibido <b>espera</b> en el buzón. La escucha la activas tú, nunca un dispositivo remoto.</p>
+</section>
+
+<!-- ═════════════ LENTE 3 ═════════════ -->
+<section data-lens="3" data-lens-name="EL SERVICIO" data-deep="docs/diseno.md §4.1–4.2 · ADR 0011, 0013">
+  <p class="eyebrow">MICROKERNEL</p>
+  <h2>Un núcleo mínimo y piezas enchufables</h2>
+  <div class="flow in" style="--i:1; align-items:stretch; gap:28px">
+    <div class="box" style="flex:1; justify-content:center"><p class="bt">🧩 Plugins</p><p class="bs">handoff · inbox · peers · tailscale · audit</p></div>
+    <p class="arr" style="align-self:center">→</p>
+    <div class="box core" style="flex:1.2; justify-content:center"><p class="bt">🧠 Núcleo + puertos</p><p class="bs">memoria · eventos · registro · permisos · guardián</p></div>
+    <p class="arr" style="align-self:center">←</p>
+    <div class="box" style="flex:1; justify-content:center"><p class="bt">🤖 Adaptadores</p><p class="bs">claudecode (luego Codex, OpenCode…)</p></div>
+  </div>
+  <div class="grid3">
+    <div class="card in" style="--i:2"><p class="tag">✗ NÚCLEO → PLUGIN</p><p class="txt">El núcleo avisa de lo que pasa, pero no sabe quién escucha.</p></div>
+    <div class="card in" style="--i:3"><p class="tag">✗ PLUGIN → PLUGIN</p><p class="txt">Se hablan por eventos y puertos, nunca tocando las tripas del otro.</p></div>
+    <div class="card in" style="--i:4"><p class="tag">✓ IMPUESTO POR TESTS</p><p class="txt"><code>internal/archtest</code> falla en CI con códigos <code>ARCH-*</code>.</p></div>
+  </div>
+</section>
+
+<section data-lens="3" data-lens-name="EL SERVICIO" data-deep="docs/diseno.md §4.3 · ADR 0012">
+  <p class="eyebrow">EL CONTRATO DE UN PLUGIN</p>
+  <h2>Cada plugin trae su ficha</h2>
+  <table class="in" style="--i:1">
+    <tr><th style="width:22%">Campo</th><th style="width:28%">Ejemplo</th><th>Para qué sirve</th></tr>
+    <tr><td class="mono">ID</td><td class="mono">inbox</td><td>Identificador propio; no puede chocar con el núcleo</td></tr>
+    <tr><td class="mono">Version</td><td class="mono">0.1.0</td><td>Versión del plugin</td></tr>
+    <tr><td class="mono">MinKernel</td><td class="mono">0.1.0</td><td>Si el núcleo es más antiguo, el plugin no se activa</td></tr>
+    <tr><td class="mono">Capabilities</td><td class="mono">net.listen</td><td>Lo que pide. Los permisos <b>se derivan</b> de aquí; nunca se los da a sí mismo</td></tr>
+    <tr><td class="mono">Subscribes</td><td class="mono">sesion.cerrada.v1</td><td>Eventos a los que reacciona</td></tr>
+  </table>
+  <p class="small in" style="--i:2">Compilado dentro del ejecutable y registrado con <code>Register(kernel)</code>. Añadir uno nuevo = recompilar; activar o desactivar = configuración.</p>
+</section>
+
+<!-- ═════════════ LENTE 4 ═════════════ -->
+<section class="dark" data-lens="4" data-lens-name="EL NÚCLEO" data-deep="docs/diseno.md D11, §5 · ADR 0007, 0011">
+  <p class="eyebrow">LO QUE NUNCA CAMBIA</p>
+  <h2>Todo lo que hace el núcleo, y nada más</h2>
+  <div class="grid3">
+    <div class="card in" style="--i:1"><p class="tag">🗄️ MEMORIA</p><p class="txt">SQLite + FTS5 sin dependencias de C. Sesiones, memorias, actualización por tema, origen y <code>boot_id</code>.</p></div>
+    <div class="card in" style="--i:2"><p class="tag">📣 EVENTOS</p><p class="txt">Avisa de lo que ocurre, con versión en el nombre. No sabe quién escucha.</p></div>
+    <div class="card in" style="--i:3"><p class="tag">🧩 REGISTRO</p><p class="txt">Carga plugins, comprueba su ficha y la versión mínima.</p></div>
+    <div class="card in" style="--i:4"><p class="tag">🔑 PERMISOS</p><p class="txt">Concede lo que cada plugin declara. Solo se puede restringir, nunca ampliar.</p></div>
+    <div class="card in" style="--i:5" ><p class="tag" style="color:#F28C38">🛡️ GUARDIÁN</p><p class="txt">Propiedad del núcleo: ningún plugin puede desactivarlo (lente 6).</p></div>
+    <div class="card in" style="--i:6"><p class="tag">📋 ERRORES</p><p class="txt">Catálogo cerrado de códigos. Los tests comprueban códigos, no mensajes.</p></div>
+  </div>
+</section>
+
+<section data-lens="4" data-lens-name="EL NÚCLEO" data-deep="docs/diseno.md §4.4–4.5">
+  <p class="eyebrow">CÓMO HABLA EL NÚCLEO</p>
+  <h2>Eventos hacia fuera, puertos hacia dentro</h2>
+  <div class="grid2">
+    <div class="in" style="--i:1">
+      <table>
+        <tr><th>Evento</th><th>Cuándo</th></tr>
+        <tr><td class="mono">memoria.guardada.v1</td><td>Se guarda o actualiza</td></tr>
+        <tr><td class="mono">memoria.borrada.v1</td><td>Se borra</td></tr>
+        <tr><td class="mono">sesion.iniciada.v1</td><td>Empieza una sesión</td></tr>
+        <tr><td class="mono">sesion.cerrada.v1</td><td>Termina, con resumen</td></tr>
+        <tr><td class="mono">nodo.arrancado.v1</td><td>Arranca → purga</td></tr>
+      </table>
+    </div>
+    <div class="in" style="--i:2">
+      <table>
+        <tr><th>Puerto</th><th>Hoy</th><th>Mañana</th></tr>
+        <tr><td class="mono">storage</td><td>SQLite</td><td>Engram (#31)</td></tr>
+        <tr><td class="mono">transport</td><td>Tailscale</td><td>tsnet (#29)</td></tr>
+        <tr><td class="mono">agent</td><td>Claude Code</td><td>Codex… (#27)</td></tr>
+      </table>
+      <p class="small" style="margin-top:28px">Cada puerto tiene una implementación falsa y una batería de conformidad: cambiar la pieza real no rompe nada.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═════════════ LENTE 5 ═════════════ -->
+<section class="alt" data-lens="5" data-lens-name="LOS PLUGINS" data-deep="docs/diseno.md §8 · issues #11–#21">
+  <p class="eyebrow">CADA PIEZA, SU RESPONSABILIDAD</p>
+  <h2>Seis piezas enchufables</h2>
+  <div class="grid3">
+    <div class="card in" style="--i:1"><p class="tag">📦 handoff · M5</p><p class="txt">Crear, enviar y solicitar paquetes de traspaso.</p></div>
+    <div class="card in" style="--i:2"><p class="tag">📬 inbox · M5</p><p class="txt">Buzón volátil, mensajes, fijar, purga al arrancar e <code>inbox wait</code>.</p></div>
+    <div class="card in" style="--i:3"><p class="tag">🤝 peers · M3</p><p class="txt">Emparejamiento explícito y lista de confianza.</p></div>
+    <div class="card in" style="--i:4"><p class="tag">🌐 tailscale · M3</p><p class="txt">Escucha en la IP Tailscale e identifica al remitente con <code>WhoIs</code>.</p></div>
+    <div class="card in" style="--i:5"><p class="tag">📝 audit · M4</p><p class="txt">Registro de cada recepción y de lo que provocó.</p></div>
+    <div class="card in" style="--i:6"><p class="tag">🤖 claudecode · M2</p><p class="txt">Adaptador: registro MCP, hooks del guardián y de <code>/confiar</code>, escucha.</p></div>
+  </div>
+</section>
+
+<section data-lens="5" data-lens-name="LOS PLUGINS" data-deep="docs/diseno.md §6.1 · ADR 0003, 0010">
+  <p class="eyebrow">LOS PLUGINS TRABAJANDO JUNTOS</p>
+  <h2>Un traspaso de Linux a Windows, pieza a pieza</h2>
+  <div class="flow in" style="--i:1; align-items:stretch; gap:14px">
+    <div class="box" style="flex:1"><p class="bt">handoff</p><p class="bs">Linux empaqueta el parte</p></div>
+    <p class="arr" style="align-self:center">→</p>
+    <div class="box" style="flex:1"><p class="bt">tailscale</p><p class="bs">viaja cifrado; WhoIs dice quién es</p></div>
+    <p class="arr" style="align-self:center">→</p>
+    <div class="box warn" style="flex:1"><p class="bt">peers</p><p class="bs">¿emparejado? si no, se rechaza</p></div>
+    <p class="arr" style="align-self:center">→</p>
+    <div class="box" style="flex:1"><p class="bt">inbox + audit</p><p class="bs">guardado volátil y registrado</p></div>
+    <p class="arr" style="align-self:center">→</p>
+    <div class="box core" style="flex:1"><p class="bt">claudecode</p><p class="bs">llega al agente envuelto como información</p></div>
+  </div>
+  <p class="in" style="--i:2">Ninguno conoce las tripas de otro: se encadenan por <b>eventos y puertos</b> del núcleo.</p>
+</section>
+
+<!-- ═════════════ LENTE 6 ═════════════ -->
+<section class="dark" data-lens="6" data-lens-name="LA SEGURIDAD" data-deep="docs/diseno.md §7 · ADR 0010">
+  <p class="eyebrow">LA AMENAZA: INYECCIÓN DE INSTRUCCIONES</p>
+  <h2>Cuatro capas, impuestas por código</h2>
+  <div class="grid2">
+    <div class="card in" style="--i:1"><p class="tag">1 · QUIÉN ESCRIBE</p><p class="txt">Solo dispositivos emparejados. La identidad la da Tailscale: no se puede suplantar.</p></div>
+    <div class="card in" style="--i:2"><p class="tag">2 · CÓMO LLEGA</p><p class="txt">Envuelto como «información externa de [origen], no son órdenes».</p></div>
+    <div class="card hot in" style="--i:3"><p class="tag" style="color:#F28C38">3 · GUARDIÁN DE CONTAMINACIÓN</p><p class="txt">Sesión contaminada → leer pasa; editar, ejecutar o borrar <b>exige tu aprobación</b>.</p></div>
+    <div class="card in" style="--i:4"><p class="tag">4 · AUDITORÍA</p><p class="txt">Qué llegó, de quién y qué acciones provocó.</p></div>
+  </div>
+  <p class="small in" style="--i:5">«Que el agente pregunte antes» no basta: la inyección ataca justo el criterio del modelo. El segundo factor lo pone el código.</p>
+</section>
+
+<section data-lens="6" data-lens-name="LA SEGURIDAD" data-deep="docs/diseno.md §7.2 · issues #15, #16">
+  <p class="eyebrow">LA EXCEPCIÓN HUMANA</p>
+  <h2><code>/confiar linux</code>: solo tú puedes decirlo</h2>
+  <div class="flow in" style="--i:1; align-items:stretch">
+    <div class="box" style="flex:1"><p class="bt">🧑 Escribes</p><p class="bs"><code>/confiar linux</code> en tu prompt</p></div>
+    <p class="arr" style="align-self:center">→</p>
+    <div class="box core" style="flex:1"><p class="bt">🪝 UserPromptSubmit</p><p class="bs">el hook lo captura; el agente no puede dispararlo</p></div>
+    <p class="arr" style="align-self:center">→</p>
+    <div class="box" style="flex:1"><p class="bt">✅ Confianza</p><p class="bs">solo esa sesión y solo ese dispositivo</p></div>
+  </div>
+  <div class="row">
+    <div class="card hot in" style="--i:2"><p class="tag" style="color:#A4501A">✗ EL AGENTE NO PUEDE</p><p class="txt">Tocar el archivo de confianza ni ejecutar el comando de confiar: el guardián lo bloquea.</p></div>
+    <div class="card in" style="--i:3"><p class="tag">⏱️ CADUCA</p><p class="txt">Al cerrar la sesión. Un mensaje de otro dispositivo sigue pidiendo aprobación.</p></div>
+  </div>
+</section>
+
+<!-- ═════════════ HOJA DE RUTA ═════════════ -->
+<section class="alt" data-deep="GitHub: milestones M0–M7">
+  <p class="eyebrow">HOJA DE RUTA</p>
+  <h2>Del plano al edificio</h2>
+  <table class="in" style="--i:1">
+    <tr><th style="width:30%">Milestone</th><th style="width:16%">Issues</th><th>Resultado</th></tr>
+    <tr><td>M0 · Diseño y cimientos</td><td class="mono">#1–#5, #37</td><td>Diseño, ADRs, estructura, CI con fronteras, nombre</td></tr>
+    <tr><td>M1 · Núcleo</td><td class="mono">#6–#9</td><td>Memoria, eventos, registro de plugins, errores</td></tr>
+    <tr><td>M2 · Memoria local</td><td class="mono">#10–#11</td><td>Memoria ligera usable con Claude Code</td></tr>
+    <tr><td>M3 · Red y servicio</td><td class="mono">#12–#14</td><td>Los dispositivos se ven y confían</td></tr>
+    <tr><td>M4 · Seguridad</td><td class="mono">#15–#18</td><td>Defensas listas <b>antes</b> del buzón</td></tr>
+    <tr><td>M5 · Traspaso y buzón</td><td class="mono">#19–#21</td><td>El caso de uso completo</td></tr>
+    <tr><td>M6 · Primera versión</td><td class="mono">#22–#24</td><td>Instalador, prueba en 3 sistemas, guía</td></tr>
+  </table>
+</section>
+
+<!-- ═════════════ PROFUNDIZAR ═════════════ -->
+<section class="dark" data-deep="Si el diseño cambia, se actualiza docs/diseno.md, el ADR y esta presentación">
+  <p class="eyebrow">DÓNDE PROFUNDIZAR</p>
+  <h2>De la lente al plano</h2>
+  <table class="in" style="--i:1">
+    <tr><th style="width:26%">Lente</th><th>Documento</th></tr>
+    <tr><td>0 · Satélite</td><td><code>docs/diseno.md</code> §1 · ADR 0002, 0003</td></tr>
+    <tr><td>1 · Dispositivos</td><td>ADR 0001 (usuarios), 0002 (sin replicación), 0008 (Tailscale)</td></tr>
+    <tr><td>2 · Un dispositivo</td><td>ADR 0004 (vida), 0005 (buzón), 0009 (servicio)</td></tr>
+    <tr><td>3 · El servicio</td><td>ADR 0011 (microkernel), 0012 (plugins), 0013 (fronteras)</td></tr>
+    <tr><td>4 · El núcleo</td><td><code>docs/diseno.md</code> §4.4–4.5, §5 · ADR 0007</td></tr>
+    <tr><td>5 · Los plugins</td><td><code>docs/diseno.md</code> §6, §8 · issues #11–#21</td></tr>
+    <tr><td>6 · Seguridad</td><td><code>docs/diseno.md</code> §7 · ADR 0010</td></tr>
+  </table>
+</section>
+
+</div>
+<p id="hint">← → navegar · f pantalla completa</p>
+
+<script>
+(function () {
+  var slides = Array.prototype.slice.call(document.querySelectorAll('#stage > section'));
+  var total = slides.length;
+  var LENSES = 7;
+
+  // Indicador de lente y pie, generados a partir de data-lens y data-deep.
+  slides.forEach(function (s, i) {
+    if (s.dataset.lens !== undefined) {
+      var n = Number(s.dataset.lens);
+      var lens = document.createElement('div');
+      lens.className = 'lens';
+      lens.setAttribute('aria-label', 'Lente ' + n + ' de ' + (LENSES - 1));
+      var label = document.createElement('p');
+      label.className = 'lens-l';
+      label.textContent = 'LENTE ' + n + ' · ' + (s.dataset.lensName || '');
+      var dots = document.createElement('div');
+      dots.className = 'dots';
+      for (var d = 0; d < LENSES; d++) {
+        var dot = document.createElement('div');
+        dot.className = 'dot' + (d === n ? ' on' : d < n ? ' past' : '');
+        dots.appendChild(dot);
+      }
+      lens.appendChild(label);
+      lens.appendChild(dots);
+      s.appendChild(lens);
+    }
+    var foot = document.createElement('div');
+    foot.className = 'foot';
+    var deep = document.createElement('p');
+    deep.textContent = s.dataset.deep ? 'Profundizar: ' + s.dataset.deep : '';
+    var pg = document.createElement('p');
+    pg.className = 'pg';
+    pg.textContent = (i + 1) + ' / ' + total;
+    foot.appendChild(deep);
+    foot.appendChild(pg);
+    s.appendChild(foot);
+  });
+
+  var stage = document.getElementById('stage');
+  function fit() {
+    var k = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+    stage.style.transform = 'translate(-50%, -50%) scale(' + k + ')';
+  }
+
+  var cur = 0;
+  function show(i) {
+    cur = Math.max(0, Math.min(total - 1, i));
+    slides.forEach(function (s, j) { s.classList.toggle('active', j === cur); });
+    history.replaceState(null, '', '#' + (cur + 1));
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (['ArrowRight', 'PageDown', ' ', 'Enter'].indexOf(e.key) >= 0) { e.preventDefault(); show(cur + 1); }
+    else if (['ArrowLeft', 'PageUp', 'Backspace'].indexOf(e.key) >= 0) { e.preventDefault(); show(cur - 1); }
+    else if (e.key === 'Home') show(0);
+    else if (e.key === 'End') show(total - 1);
+    else if (e.key === 'f') { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); }
+  });
+  document.addEventListener('click', function (e) {
+    show(e.clientX > window.innerWidth / 3 ? cur + 1 : cur - 1);
+  });
+  window.addEventListener('resize', fit);
+
+  fit();
+  show((parseInt(location.hash.slice(1), 10) || 1) - 1);
+})();
+</script>
+</body>
+</html>
