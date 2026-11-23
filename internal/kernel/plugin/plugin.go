@@ -62,6 +62,7 @@ type Manifest struct {
 	MinKernel    string   // versión mínima del núcleo (semver)
 	Capabilities []string // ids del catálogo de capacidades
 	Subscribes   []string // nombres del catálogo de eventos (p. ej. "sesion.cerrada.v1")
+	Publishes    []string // eventos del catálogo que el plugin puede publicar
 }
 
 // Plugin es una pieza enchufable.
@@ -161,6 +162,14 @@ func (r *Registry) Register(p Plugin) error {
 		}
 		subs[n] = true
 	}
+	pubs := map[events.Name]bool{}
+	for _, id := range m.Publishes {
+		n, err := events.Lookup(id)
+		if err != nil {
+			return err
+		}
+		pubs[n] = true
+	}
 
 	granted := declared
 	if allowed, ok := r.restrict[m.ID]; ok {
@@ -177,7 +186,7 @@ func (r *Registry) Register(p Plugin) error {
 	if _, dup := r.entries[m.ID]; dup {
 		return errs.Newf(errs.PluginDuplicateID, "%s", m.ID)
 	}
-	h := &Handle{id: m.ID, granted: granted, subs: subs, bus: r.bus, providers: &r.providers}
+	h := &Handle{id: m.ID, granted: granted, subs: subs, pubs: pubs, bus: r.bus, providers: &r.providers}
 	h.memory = &Memory{h: h, store: r.store}
 	r.entries[m.ID] = &entry{plugin: p, handle: h}
 	r.order = append(r.order, m.ID)
@@ -222,6 +231,7 @@ type Handle struct {
 	id      string
 	granted map[Capability]bool
 	subs    map[events.Name]bool
+	pubs    map[events.Name]bool
 	bus     *events.Bus
 	memory  *Memory
 
@@ -277,6 +287,17 @@ func (h *Handle) Subscribe(name events.Name, fn events.Handler) error {
 		return errs.Newf(errs.PluginCapabilityDenied, "%s no declaró la suscripción a %s", h.id, name)
 	}
 	return h.bus.Subscribe(name, h.id, fn)
+}
+
+// Publish publica un evento declarado en la ficha del plugin.
+func (h *Handle) Publish(ctx context.Context, e events.Event) error {
+	if !h.pubs[e.Name] {
+		return errs.Newf(errs.PluginCapabilityDenied, "%s no declaró la publicación de %s", h.id, e.Name)
+	}
+	if e.Origin == "" {
+		e.Origin = h.id
+	}
+	return h.bus.Publish(ctx, e)
 }
 
 // Memory devuelve el acceso a la memoria, limitado a las capacidades concedidas.

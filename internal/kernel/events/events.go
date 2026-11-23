@@ -45,6 +45,9 @@ var (
 	SesionIniciadaV1  = def("sesion.iniciada", 1)
 	SesionCerradaV1   = def("sesion.cerrada", 1)
 	NodoArrancadoV1   = def("nodo.arrancado", 1)
+	// Confianza entre dispositivos (capa 1 de seguridad, ADR 0010).
+	ParEmparejadoV1 = def("par.emparejado", 1)
+	ParRevocadoV1   = def("par.revocado", 1)
 )
 
 // Lookup resuelve un nombre textual (por ejemplo, de la ficha de un plugin).

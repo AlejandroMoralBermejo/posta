@@ -268,15 +268,19 @@ func TestNetStatusAndPingFromCLI(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		var out, errOut bytes.Buffer
+		dataDir := t.TempDir()
 		cli.Run(ctx, []string{"net", "serve"}, cli.IO{In: strings.NewReader(""), Out: &out, Err: &errOut,
-			Getenv: func(string) string { return "" }, Getwd: os.Getwd,
+			Getenv: func(k string) string {
+				if k == "POSTA_DATA_DIR" {
+					return dataDir
+				}
+				return ""
+			}, Getwd: os.Getwd,
 			Network: func(int) transport.Transport { return pc }})
 		close(done)
 	}()
 	defer func() { cancel(); <-done }()
-	for !n.Serving("n2") {
-		runtime.Gosched()
-	}
+	waitServing(t, n, "n2", done)
 
 	h := newHarness(t)
 	h.net = me
@@ -294,5 +298,84 @@ func TestNetStatusAndPingFromCLI(t *testing.T) {
 	n.SetDown(true)
 	if _, _, code := h.run("", "net", "status"); code != errs.ExitUnavailable {
 		t.Fatalf("red caída: código %d, se esperaba %d", code, errs.ExitUnavailable)
+	}
+}
+
+func TestPeersPairingFromCLI(t *testing.T) {
+	n := transportfake.NewNetwork()
+	me := n.Join(transport.Peer{ID: "n1", Name: "alejandro-portatil", User: "ana@example.com", Addr: "100.64.0.1"})
+	pc := n.Join(transport.Peer{ID: "n2", Name: "pc", User: "ana@example.com", Addr: "100.64.0.2"})
+
+	// "pc" atiende con `posta net serve`, con sus propios datos.
+	pcEnv := map[string]string{"POSTA_DATA_DIR": t.TempDir()}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	pcIO := func(stdin string, out, errOut *bytes.Buffer) cli.IO {
+		return cli.IO{In: strings.NewReader(stdin), Out: out, Err: errOut,
+			Getenv: func(k string) string { return pcEnv[k] }, Getwd: os.Getwd,
+			Network: func(int) transport.Transport { return pc }}
+	}
+	go func() {
+		var out, errOut bytes.Buffer
+		cli.Run(ctx, []string{"net", "serve"}, pcIO("", &out, &errOut))
+		close(done)
+	}()
+	defer func() { cancel(); <-done }()
+	waitServing(t, n, "n2", done)
+
+	h := newHarness(t)
+	h.net = me
+	out, stderr, code := h.run("", "peers", "pair", "pc")
+	if code != 0 || !strings.Contains(out, "posta peers accept alejandro-portatil") {
+		t.Fatalf("pair: %d %q %q", code, out, stderr)
+	}
+
+	runPC := func(args ...string) (string, int) {
+		var out, errOut bytes.Buffer
+		code := cli.Run(context.Background(), args, pcIO("", &out, &errOut))
+		return out.String() + errOut.String(), code
+	}
+	if out, code := runPC("peers", "pending"); code != 0 || !strings.Contains(out, "alejandro-portatil") {
+		t.Fatalf("pending en pc: %d %q", code, out)
+	}
+	if out, code := runPC("peers", "accept", "alejandro-portatil"); code != 0 || !strings.Contains(out, "de confianza") || !strings.Contains(out, "No se pudo avisar") {
+		t.Fatalf("accept en pc: %d %q", code, out)
+	}
+	// Linux no escuchaba cuando pc aceptó (aún no hay servicio residente): sigue esperando…
+	out, _, _ = h.run("", "peers")
+	if !strings.Contains(out, "falta que acepte en pc") {
+		t.Fatalf("lista en Linux antes de repetir pair: %q", out)
+	}
+	// …y repetir pair completa el emparejamiento.
+	out, _, _ = h.run("", "peers", "pair", "pc")
+	if !strings.Contains(out, "ya te había aceptado") {
+		t.Fatalf("pair repetido: %q", out)
+	}
+	out, _, _ = h.run("", "peers")
+	if !strings.Contains(out, "de confianza") || strings.Contains(out, "falta que acepte") {
+		t.Fatalf("lista en Linux tras completar: %q", out)
+	}
+	if out, code := runPC("peers", "revoke", "alejandro-portatil"); code != 0 || !strings.Contains(out, "ya no es de confianza") {
+		t.Fatalf("revoke: %d %q", code, out)
+	}
+	if _, code := runPC("peers", "accept", "nadie"); code != errs.ExitNotFound {
+		t.Fatalf("accept de desconocido: código %d", code)
+	}
+	if _, _, code := h.run("", "peers", "pair"); code != errs.ExitUsage {
+		t.Fatalf("pair sin nombre: código %d", code)
+	}
+}
+
+// waitServing espera a que el dispositivo atienda peticiones; si el servidor
+// termina antes (por un error al arrancar), falla en lugar de colgarse.
+func waitServing(t *testing.T, n *transportfake.Network, id string, done <-chan struct{}) {
+	t.Helper()
+	for !n.Serving(id) {
+		select {
+		case <-done:
+			t.Fatalf("el servidor de %s terminó antes de empezar a escuchar", id)
+		default:
+			runtime.Gosched()
+		}
 	}
 }
