@@ -64,10 +64,14 @@ func sample() *fakeSource {
 	}
 }
 
-type recorder struct{ calls [][]string }
+type recorder struct {
+	calls   [][]string
+	secrets []string
+}
 
-func (r *recorder) run(_ context.Context, args ...string) (string, error) {
+func (r *recorder) run(_ context.Context, secret string, args ...string) (string, error) {
 	r.calls = append(r.calls, args)
+	r.secrets = append(r.secrets, secret)
 	return "ok", nil
 }
 
@@ -179,11 +183,19 @@ func TestDangerousActionsAskForConfirmation(t *testing.T) {
 		t.Fatalf("cancelar ejecutó algo: %v", rec.calls)
 	}
 	m = press(m, key("a"), key("s"))
-	if rec.last() != "peers accept vps" || !strings.Contains(plain(m), "Aceptar vps: ok") {
+	if m.Input == nil || !strings.Contains(plain(m), "Contraseña de Posta") {
+		t.Fatalf("aceptar debe pedir la contraseña:\n%s", plain(m))
+	}
+	m = press(m, typeText("secreto123")...)
+	if out := plain(m); strings.Contains(out, "secreto123") || !strings.Contains(out, "••••••••••") {
+		t.Fatalf("la contraseña no debe verse:\n%s", out)
+	}
+	m = press(m, key("enter"))
+	if rec.last() != "peers accept vps" || rec.secrets[len(rec.secrets)-1] != "secreto123" || !strings.Contains(plain(m), "Aceptar vps: ok") {
 		t.Fatalf("aceptar: %v\n%s", rec.calls, plain(m))
 	}
 	press(m, key("v"), key("s"))
-	if rec.last() != "peers revoke vps" {
+	if rec.last() != "peers revoke vps" || rec.secrets[len(rec.secrets)-1] != "" {
 		t.Fatalf("revocar: %v", rec.calls)
 	}
 }
@@ -242,7 +254,7 @@ func TestServiceAndConfigActionsUseTheCLI(t *testing.T) {
 	}
 
 	m = press(loaded(sample(), rec), key("5"), key("down"), key("down"), key("down"), key("down")) // seguridad.perfil
-	press(m, key("enter"), key("s"))
+	press(m, append([]tea.Msg{key("enter"), key("s")}, append(typeText("clave1234"), key("enter"))...)...)
 	if rec.last() != "config set seguridad.perfil relajado" {
 		t.Fatalf("perfil: %v", rec.calls)
 	}
@@ -250,14 +262,14 @@ func TestServiceAndConfigActionsUseTheCLI(t *testing.T) {
 	if !strings.Contains(plain(m), "¿Cambiar seguridad.pedir_aprobacion a no?") {
 		t.Fatalf("interruptor:\n%s", plain(m))
 	}
-	press(m, key("s"))
+	press(m, append([]tea.Msg{key("s")}, append(typeText("clave1234"), key("enter"))...)...)
 	if rec.last() != "config set seguridad.pedir_aprobacion false" {
 		t.Fatalf("interruptor: %v", rec.calls)
 	}
 }
 
 func TestFailedActionShowsTheCode(t *testing.T) {
-	failing := func(context.Context, ...string) (string, error) {
+	failing := func(context.Context, string, ...string) (string, error) {
 		return "", errs.New(errs.PeerNotTrusted, "pc no está emparejado")
 	}
 	src := sample()

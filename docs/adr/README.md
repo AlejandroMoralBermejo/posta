@@ -36,6 +36,7 @@ Cada decisión de diseño relevante tiene un ADR. Un ADR **nunca se borra**: si 
 | [0028](0028-avisos-del-buzon.md) | Avisos del buzón al agente | accepted |
 | [0029](0029-opencode.md) | Integración con OpenCode | accepted |
 | [0030](0030-lista-dorada.md) | Lista dorada (confianza plena) | accepted |
+| [0031](0031-contrasena-y-lista-negra.md) | Contraseña de Posta y lista negra | accepted |
 
 ## Plantilla
 

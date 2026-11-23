@@ -101,6 +101,10 @@ posta peers gold pc        # confianza plena (o la tecla g en posta tui)
 posta peers ungold pc      # volver a la confianza normal
 ```
 
+Las acciones que conceden confianza o bajan la seguridad (lista dorada, aceptar dispositivos, desbloquear, `seguridad.*`) piden la **contraseña de Posta**: créala una vez con `posta auth set`. Solo se escribe en tu terminal o en el panel, nunca la ve un agente, y se guarda solo su hash.
+
+Para cerrar la puerta a alguien: `posta peers block DISPOSITIVO` (lista negra: se rechaza todo lo suyo).
+
 Todo queda registrado (emparejamientos, rechazos, contenido recibido, `/confiar` y lo que el guardián bloqueó):
 
 ```bash
