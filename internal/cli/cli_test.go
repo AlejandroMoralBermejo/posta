@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -207,5 +208,22 @@ func TestInstallAndHooksFromCLI(t *testing.T) {
 	}
 	if _, _, code := h.run("", "install", "codex"); code != errs.ExitUsage {
 		t.Fatalf("agente desconocido: código %d", code)
+	}
+}
+
+func TestDataFileIsPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permisos POSIX; en Windows rige la ACL del perfil del usuario")
+	}
+	h := newHarness(t)
+	if _, stderr, code := h.run("", "mem", "save", "--title", "t", "--content", "c"); code != 0 {
+		t.Fatal(stderr)
+	}
+	info, err := os.Stat(filepath.Join(h.env["POSTA_DATA_DIR"], "posta.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("permisos de posta.db = %o, se esperaba 600", perm)
 	}
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/storage"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/sqlitestore"
 	"github.com/AlejandroMoralBermejo/posta/internal/mcpserver"
+	"github.com/AlejandroMoralBermejo/posta/internal/migrate/engram"
 )
 
 // IO es el entorno del proceso; en los tests se sustituye.
@@ -78,6 +79,7 @@ Comandos:
   install   claudecode [--dry-run] [--no-mcp] [--config-dir DIR]
   uninstall claudecode [--dry-run] [--no-mcp] [--config-dir DIR]
   hook claudecode session-start|session-end   (lo invoca Claude Code)
+  import engram [--db RUTA] [--dry-run]       importa la memoria de Engram (no la modifica)
 
 Opciones comunes: --json (salida JSON). "-" en --content lee de la entrada estándar.
 Entorno: POSTA_DATA_DIR, POSTA_PROJECT.
@@ -153,6 +155,8 @@ func run(ctx context.Context, args []string, sys IO) error {
 	case "hook":
 		e.hook(ctx, rest[1:])
 		return nil
+	case "import":
+		return e.importCmd(ctx, rest[1:])
 	}
 	return usageError{fmt.Sprintf("comando desconocido %q", rest[0])}
 }
@@ -168,19 +172,34 @@ func (e *env) resolveProject() (string, error) {
 	return DetectProject(wd, e.sys.Getenv), nil
 }
 
-// open abre el almacenamiento y los casos de uso.
-func (e *env) open() (*memory.Service, func(), error) {
-	dir := e.dataDir
-	if dir == "" {
-		var err error
-		if dir, err = DataDir(runtime.GOOS, e.sys.Getenv); err != nil {
-			return nil, nil, err
-		}
+func (e *env) resolveDataDir() (string, error) {
+	if e.dataDir != "" {
+		return e.dataDir, nil
+	}
+	return DataDir(runtime.GOOS, e.sys.Getenv)
+}
+
+func (e *env) openStore() (*sqlitestore.Store, string, error) {
+	dir, err := e.resolveDataDir()
+	if err != nil {
+		return nil, "", err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, nil, errs.Wrap(errs.StorageFailure, err, "crear "+dir)
+		return nil, "", errs.Wrap(errs.StorageFailure, err, "crear "+dir)
 	}
-	store, err := sqlitestore.Open(filepath.Join(dir, "posta.db"))
+	path := filepath.Join(dir, "posta.db")
+	// Las memorias son privadas: el archivo se crea solo legible por el
+	// usuario (SQLite hereda estos permisos para -wal y -shm).
+	if f, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE, 0o600); err == nil {
+		_ = f.Close()
+	}
+	store, err := sqlitestore.Open(path)
+	return store, dir, err
+}
+
+// open abre el almacenamiento y los casos de uso.
+func (e *env) open() (*memory.Service, func(), error) {
+	store, _, err := e.openStore()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -622,4 +641,61 @@ func (e *env) runHook(ctx context.Context, args []string) error {
 		return claudecode.SessionEnd(ctx, svc, in)
 	}
 	return usageError{"evento de hook desconocido: " + args[1]}
+}
+
+// ---- importación ---------------------------------------------------------------
+
+func (e *env) engramDB() (string, error) {
+	if d := e.sys.Getenv("ENGRAM_DATA_DIR"); d != "" {
+		return filepath.Join(d, "engram.db"), nil
+	}
+	home := e.sys.Getenv("HOME")
+	if home == "" {
+		home = e.sys.Getenv("USERPROFILE")
+	}
+	if home == "" {
+		return "", errs.New(errs.Invalid, "no se encuentra la base de Engram; usa --db")
+	}
+	return filepath.Join(home, ".engram", "engram.db"), nil
+}
+
+func (e *env) importCmd(ctx context.Context, args []string) error {
+	if len(args) == 0 || args[0] != "engram" {
+		return usageError{"import necesita el origen: engram"}
+	}
+	f := newFlags("import engram")
+	dbPath := f.String("db", "", "")
+	dry := f.Bool("dry-run", false, "")
+	if _, err := f.parse(args[1:]); err != nil {
+		return err
+	}
+	if *dbPath == "" {
+		var err error
+		if *dbPath, err = e.engramDB(); err != nil {
+			return err
+		}
+	}
+	store, dir, err := e.openStore()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	rep, err := engram.Import(ctx, engram.Options{
+		DBPath: *dbPath, ArchiveDir: filepath.Join(dir, "engram-archive"), TempDir: dir, DryRun: *dry,
+	}, store)
+	if err != nil {
+		return err
+	}
+	return e.emit(*f.json, rep, func(w io.Writer) {
+		verb := "Importado"
+		if *dry {
+			verb = "Se importaría (simulación)"
+		}
+		fmt.Fprintf(w, "%s desde %s:\n", verb, *dbPath)
+		fmt.Fprintf(w, "  sesiones:  %d nuevas, %d ya existían\n", rep.Sessions, rep.SessionsSkipped)
+		fmt.Fprintf(w, "  memorias:  %d nuevas (%d borradas), %d ya existían\n", rep.Observations, rep.Deleted, rep.ObservationsSkipped)
+		fmt.Fprintf(w, "  versiones anteriores: %d\n", rep.Revisions)
+		fmt.Fprintf(w, "  completadas: %d títulos vacíos, %d contenidos vacíos\n", rep.FixedTitles, rep.FixedContents)
+		fmt.Fprintf(w, "  archivados en %s: %d relaciones, %d prompts\n", filepath.Join(dir, "engram-archive"), rep.Relations, rep.Prompts)
+	})
 }

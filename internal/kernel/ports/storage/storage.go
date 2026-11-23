@@ -128,6 +128,23 @@ type Storage interface {
 	Close() error
 }
 
+// ImportedObservation es una memoria que viene de otro sistema con su
+// historia: fechas originales, revisión, borrado y versiones anteriores.
+type ImportedObservation struct {
+	Key         string // clave estable en el sistema de origen (idempotencia)
+	Observation Observation
+	DeletedAt   time.Time // cero si no está borrada
+	Revisions   []Revision
+}
+
+// Importer es una capacidad opcional de un almacenamiento: importar datos
+// históricos sin pasar por el reloj ni por el upsert por tema. Ambas
+// operaciones son idempotentes y devuelven false si el dato ya existía.
+type Importer interface {
+	ImportSession(ctx context.Context, s Session) (bool, error)
+	ImportObservation(ctx context.Context, in ImportedObservation) (bool, error)
+}
+
 // Normalize valida y completa los valores por defecto de una memoria nueva.
 // Las implementaciones la usan para comportarse igual.
 func Normalize(in NewObservation) (NewObservation, error) {
