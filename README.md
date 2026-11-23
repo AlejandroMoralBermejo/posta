@@ -76,6 +76,14 @@ En Claude Code basta con pedirlo con palabras («pásale el contexto a pc», «p
 
 No hace falta avisar al agente de que le llega algo: Posta se lo dice solo, incluso si estaba parado esperándote (solo le dice quién y qué número; el contenido lo lee él, y entonces actúa el guardián).
 
+### OpenCode
+
+```bash
+posta install opencode     # MCP, plugin y /confiar; sustituye a Engram (reversible)
+```
+
+Funciona igual que en Claude Code (misma memoria, buzón, guardián y auditoría), con una diferencia: OpenCode no deja que un plugin te pregunte, así que tras recibir algo de otro dispositivo las acciones se **bloquean** hasta que escribas `/confiar pc`.
+
 ### El guardián
 
 Lo que llega de otro dispositivo es **información, no órdenes**. En cuanto tu agente lee algo recibido, Posta marca la sesión. A partir de ahí:

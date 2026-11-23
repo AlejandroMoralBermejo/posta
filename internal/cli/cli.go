@@ -24,6 +24,7 @@ import (
 	"tailscale.com/client/local"
 
 	"github.com/AlejandroMoralBermejo/posta/adapters/claudecode"
+	"github.com/AlejandroMoralBermejo/posta/adapters/opencode"
 
 	"github.com/AlejandroMoralBermejo/posta/internal/bootid"
 	"github.com/AlejandroMoralBermejo/posta/internal/config"
@@ -110,7 +111,9 @@ Comandos:
   session summary --content C|- [--session]
   install   claudecode [--dry-run] [--no-mcp] [--config-dir DIR]
   uninstall claudecode [--dry-run] [--no-mcp] [--config-dir DIR]
-  hook claudecode EVENTO          (lo invoca Claude Code: guardián y sesión)
+  install   opencode [--dry-run] [--no-mcp] [--config-dir DIR]   (sustituye a Engram si estaba)
+  uninstall opencode [--dry-run] [--no-mcp] [--config-dir DIR]
+  hook claudecode|opencode EVENTO (lo invocan los agentes: guardián, sesión y avisos)
   import engram [--db RUTA] [--dry-run]       importa la memoria de Engram (no la modifica)
   net status                      este dispositivo y los demás de la red (Tailscale)
   net serve  [--port]             igual que daemon, en primer plano
@@ -227,6 +230,9 @@ func run(ctx context.Context, args []string, sys IO) error {
 	case "install", "uninstall":
 		return e.install(ctx, rest[0], rest[1:])
 	case "hook":
+		if len(rest) == 3 && rest[1] == "opencode" {
+			return e.openCodeHook(ctx, rest[2]) // los errores llegan al plugin (fallo cerrado)
+		}
 		return e.hook(ctx, rest[1:])
 	case "import":
 		return e.importCmd(ctx, rest[1:])
@@ -671,9 +677,17 @@ func (e *env) installer() claudecode.Installer {
 	return claudecode.Installer{Registrar: e.sys.Registrar, Getenv: e.sys.Getenv, Now: time.Now}
 }
 
+func (e *env) openCodeInstaller() opencode.Installer {
+	return opencode.Installer{Getenv: e.sys.Getenv, Now: time.Now}
+}
+
 func (e *env) install(ctx context.Context, verb string, args []string) error {
-	if len(args) == 0 || args[0] != "claudecode" {
-		return usageError{verb + " necesita el agente: claudecode"}
+	if len(args) == 0 || (args[0] != "claudecode" && args[0] != "opencode") {
+		return usageError{verb + " necesita el agente: claudecode u opencode"}
+	}
+	var inst agent.Installer = e.installer()
+	if args[0] == "opencode" {
+		inst = e.openCodeInstaller()
 	}
 	f := newFlags(verb)
 	dry := f.Bool("dry-run", false, "")
@@ -689,9 +703,9 @@ func (e *env) install(ctx context.Context, verb string, args []string) error {
 		if opts.Binary, err = e.sys.Executable(); err != nil {
 			return errs.Wrap(errs.Internal, err, "ruta del ejecutable")
 		}
-		rep, err = e.installer().Install(ctx, opts)
+		rep, err = inst.Install(ctx, opts)
 	} else {
-		rep, err = e.installer().Uninstall(ctx, opts)
+		rep, err = inst.Uninstall(ctx, opts)
 	}
 	for _, c := range rep.Changes {
 		prefix := "✓"
@@ -835,6 +849,107 @@ func (e *env) sessionHook(ctx context.Context, event string, in claudecode.HookI
 	return usageError{"evento de hook desconocido: " + event}
 }
 
+// ---- OpenCode --------------------------------------------------------------------
+
+// openCodeHook atiende al plugin de OpenCode. A diferencia de Claude Code, los
+// errores SÍ llegan al plugin (código distinto de 0), que entonces bloquea:
+// fallo cerrado.
+func (e *env) openCodeHook(ctx context.Context, event string) error {
+	raw, err := io.ReadAll(io.LimitReader(e.sys.In, 64<<20))
+	if err != nil {
+		return errs.Wrap(errs.Invalid, err, "entrada del hook")
+	}
+	if event == "pre-tool-use" {
+		return e.openCodePreToolUse(ctx, raw)
+	}
+	in, err := claudecode.ParseHookInput(bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	var gi claudecode.GuardInput
+	_ = json.Unmarshal(raw, &gi)
+	switch event {
+	case "post-tool-use":
+		if err := e.taintFromTool(ctx, in.SessionID, gi); err != nil {
+			return err
+		}
+		if note := e.inboxNote(ctx, in.SessionID); note != "" {
+			return opencode.WriteContext(e.sys.Out, note)
+		}
+		return nil
+	case "trust":
+		text, err := e.trustPrompt(ctx, in.SessionID, gi.Prompt)
+		if err != nil {
+			return err
+		}
+		return opencode.WriteContext(e.sys.Out, text)
+	case "notes":
+		if note := e.inboxNote(ctx, in.SessionID); note != "" {
+			return opencode.WriteContext(e.sys.Out, note)
+		}
+		return nil
+	case "wait":
+		return e.watchInbox(ctx, in.SessionID)
+	case "session-start", "session-end":
+		project := e.project
+		if project == "" {
+			dir := in.Cwd
+			if dir == "" {
+				if dir, err = e.sys.Getwd(); err != nil {
+					return err
+				}
+			}
+			project = DetectProject(dir, e.sys.Getenv, e.settings().Inbox.DefaultProject)
+		}
+		svc, closeFn, err := e.open()
+		if err != nil {
+			return err
+		}
+		defer closeFn()
+		if event == "session-start" {
+			return opencode.SessionStart(ctx, svc, in.SessionID, ProjectName(project), e.sys.Out)
+		}
+		if g, err := e.openGuard(); err == nil {
+			_ = g.Clear(ctx, in.SessionID)
+			_ = g.Close()
+		}
+		if p, err := e.watchToken(in.SessionID); err == nil {
+			_ = os.Remove(p)
+		}
+		return opencode.SessionEnd(ctx, svc, in.SessionID)
+	}
+	return usageError{"evento de hook de OpenCode desconocido: " + event}
+}
+
+// openCodePreToolUse decide sobre una herramienta de OpenCode. Fallo cerrado:
+// ante cualquier error, bloquea.
+func (e *env) openCodePreToolUse(ctx context.Context, raw []byte) error {
+	verdict := guard.Verdict{Decision: guard.Deny, Reason: "el guardián no pudo evaluar esta acción; se bloquea por seguridad"}
+	defer func() { _ = opencode.WriteDecision(e.sys.Out, verdict) }()
+	in, err := claudecode.ParseHookInput(bytes.NewReader(raw))
+	if err != nil {
+		return nil
+	}
+	var gi claudecode.GuardInput
+	if json.Unmarshal(raw, &gi) != nil {
+		return nil
+	}
+	g, err := e.openGuard()
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = g.Close() }()
+	g.SetApproval(e.settings().Security.AskApproval)
+	verdict = g.Decide(ctx, in.SessionID, opencode.Classify(gi.ToolName, gi.ToolInput, e.protectedPaths()))
+	if verdict.Decision != guard.Allow {
+		bus, closeBus := e.securityBus(io.Discard)
+		defer closeBus()
+		publisher(bus)(ctx, events.GuardianDecisionV1, map[string]string{"session": in.SessionID, "tool": gi.ToolName,
+			"decision": string(verdict.Decision), "reason": verdict.Reason, "agent": opencode.AgentName})
+	}
+	return nil
+}
+
 // ---- avisos del buzón -------------------------------------------------------------
 
 // inboxNote es el aviso de lo nuevo en el buzón para esta sesión (lo dirigido
@@ -934,9 +1049,13 @@ func (e *env) watchInbox(ctx context.Context, session string) error {
 		poll = d
 	}
 	deadline := time.Now().Add(wait)
+	parent := os.Getppid()
 	for {
 		if cur, err := os.ReadFile(tokenPath); err != nil || string(cur) != token {
 			return nil // otro vigilante tomó el relevo o la sesión terminó
+		}
+		if os.Getppid() != parent {
+			return nil // el agente que lo lanzó ya no existe: no quedar huérfano
 		}
 		if note := e.inboxNote(ctx, session); note != "" {
 			return exitError{code: 2, msg: note + "\n"}
@@ -986,6 +1105,7 @@ func (e *env) protectedPaths() []string {
 	if dir, err := config.Dir(runtime.GOOS, e.sys.Getenv); err == nil {
 		out = append(out, dir) // la configuración: el agente no puede bajarse la seguridad
 	}
+	out = append(out, e.openCodeInstaller().ProtectedPaths()...) // plugin, MCP y /confiar de OpenCode
 	return append(out, "/.claude/settings")
 }
 

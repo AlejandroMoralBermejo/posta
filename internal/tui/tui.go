@@ -97,6 +97,10 @@ var serviceActions = []serviceAction{
 		args: []string{"install", "claudecode"}},
 	{label: "Desinstalar Posta de Claude Code", help: "quita los hooks (también el guardián) y el servidor MCP",
 		args: []string{"uninstall", "claudecode"}, confirm: "¿Desinstalar de Claude Code? El guardián dejará de proteger sus sesiones."},
+	{label: "Instalar Posta en OpenCode", help: "MCP, plugin (guardián y avisos) y /confiar; sustituye a Engram",
+		args: []string{"install", "opencode"}},
+	{label: "Desinstalar Posta de OpenCode", help: "quita el plugin (también el guardián), el MCP y /confiar",
+		args: []string{"uninstall", "opencode"}, confirm: "¿Desinstalar de OpenCode? El guardián dejará de proteger sus sesiones."},
 	{label: "Verificar la auditoría", help: "comprueba que nadie ha alterado el registro",
 		args: []string{"audit", "verify"}},
 }
