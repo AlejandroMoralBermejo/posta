@@ -268,6 +268,9 @@ func (w runKey) command() string { return `wscript.exe "` + w.scriptPath() + `"`
 
 func (w runKey) Install(ctx context.Context) (Report, error) {
 	var rep Report
+	// Parar el supervisor y el servicio anteriores: si no, cada instalación
+	// añade otro bucle que relanza el servicio (issue #68).
+	_ = w.o.run(ctx, &rep, "powershell.exe", "-NoProfile", "-Command", StopScript)
 	if err := w.o.write(&rep, w.scriptPath(), w.Script(), 0o600); err != nil {
 		return rep, err
 	}

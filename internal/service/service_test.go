@@ -127,7 +127,10 @@ func TestWindowsRunKey(t *testing.T) {
 			t.Errorf("el script no contiene %q:\n%s", want, script)
 		}
 	}
-	reg := rec.calls[0]
+	if !strings.Contains(rec.calls[0], "posta-daemon.vbs") || !strings.Contains(rec.calls[0], "Stop-Process") {
+		t.Fatalf("la instalación debe parar antes el supervisor anterior: %v", rec.calls)
+	}
+	reg := rec.calls[1]
 	if !strings.HasPrefix(reg, `reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v Posta /t REG_SZ /d wscript.exe "`) {
 		t.Fatalf("registro = %s", reg)
 	}

@@ -106,6 +106,7 @@ func (x *Node) Serve(ctx context.Context, h transport.Handler) error {
 	}
 	x.net.handlers[x.self.ID] = h
 	x.net.mu.Unlock()
+	transport.Ready(ctx)
 	<-ctx.Done()
 	x.net.mu.Lock()
 	delete(x.net.handlers, x.self.ID)
