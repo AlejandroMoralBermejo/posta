@@ -97,7 +97,8 @@ func TestInstallIsIdempotentAndPreservesOtherSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := readSettings(t, dir)
-	if s["theme"] != "dark" || len(commands(s, "Stop")) != 1 {
+	// El hook Stop ajeno se conserva (Posta añade el suyo detrás).
+	if stop := commands(s, "Stop"); s["theme"] != "dark" || len(stop) != 2 || stop[0] != "otro" {
 		t.Fatalf("se perdieron ajustes ajenos: %v", s)
 	}
 	start := commands(s, "SessionStart")

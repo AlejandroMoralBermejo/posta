@@ -32,7 +32,28 @@ func OpenSessions(path string) (*Sessions, error) {
 		_ = db.Close()
 		return nil, errs.Wrap(errs.StorageFailure, err, "esquema de sesiones")
 	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS notified (session TEXT PRIMARY KEY, last_id INTEGER NOT NULL)`); err != nil {
+		_ = db.Close()
+		return nil, errs.Wrap(errs.StorageFailure, err, "esquema de avisos")
+	}
 	return &Sessions{db: db}, nil
+}
+
+// LastNotified es el último elemento del buzón del que se avisó a la sesión.
+func (s *Sessions) LastNotified(ctx context.Context, session string) int64 {
+	var id int64
+	_ = s.db.QueryRowContext(ctx, "SELECT last_id FROM notified WHERE session = ?", session).Scan(&id)
+	return id
+}
+
+// SetNotified anota hasta qué elemento se avisó a la sesión.
+func (s *Sessions) SetNotified(ctx context.Context, session string, id int64) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO notified (session, last_id) VALUES (?, ?)
+		ON CONFLICT(session) DO UPDATE SET last_id = max(last_id, excluded.last_id)`, session, id)
+	if err != nil {
+		return errs.Wrap(errs.StorageFailure, err, "anotar aviso")
+	}
+	return nil
 }
 
 // Record guarda (o actualiza) la sesión.
