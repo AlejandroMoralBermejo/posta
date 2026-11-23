@@ -70,6 +70,7 @@ func Run(t *testing.T, f Factory) {
 	t.Run("SearchMatchesAllWordsIgnoringCaseAndAccents", func(t *testing.T) { searchWords(t, f) })
 	t.Run("SearchFiltersOrdersAndLimits", func(t *testing.T) { searchFilters(t, f) })
 	t.Run("SessionsLifecycle", func(t *testing.T) { sessions(t, f) })
+	t.Run("RenameProjectMovesMemoriesAndSessions", func(t *testing.T) { renameProject(t, f) })
 	t.Run("PinAndPurgeVolatile", func(t *testing.T) { pinAndPurge(t, f) })
 }
 
@@ -355,4 +356,40 @@ func updateByID(t *testing.T, f Factory) {
 	errstest.AssertCode(t, err, errs.StorageInvalid)
 	_, err = s.Update(ctx, 999, storage.Patch{Title: ptr("x")})
 	errstest.AssertCode(t, err, errs.StorageNotFound)
+}
+
+func renameProject(t *testing.T, f Factory) {
+	s := open(t, f)
+	if err := s.StartSession(ctx, storage.Session{ID: "s-old", Project: "viejo"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, title := range []string{"a", "b"} {
+		in := obs(title, "c")
+		in.Project = "viejo"
+		mustSave(t, s, in)
+	}
+	existing := obs("ya estaba", "c")
+	existing.Project = "nuevo"
+	mustSave(t, s, existing)
+	gone := obs("borrada", "c")
+	gone.Project = "viejo"
+	_ = s.Delete(ctx, mustSave(t, s, gone).ID)
+
+	n, err := s.RenameProject(ctx, "viejo", "nuevo")
+	if err != nil || n != 3 { // 2 activas + 1 borrada
+		t.Fatalf("RenameProject = %d, %v; se esperaba 3", n, err)
+	}
+	if res, _ := s.Search(ctx, storage.Query{Project: "nuevo"}); titles(res) != "[ya estaba b a]" {
+		t.Fatalf("proyecto fusionado: %s", titles(res))
+	}
+	if res, _ := s.Search(ctx, storage.Query{Project: "viejo"}); len(res) != 0 {
+		t.Fatalf("quedaron memorias en el proyecto viejo: %s", titles(res))
+	}
+	if sess, _ := s.Session(ctx, "s-old"); sess.Project != "nuevo" {
+		t.Fatalf("la sesión no se movió: %+v", sess)
+	}
+	_, err = s.RenameProject(ctx, "x", "x")
+	errstest.AssertCode(t, err, errs.StorageInvalid)
+	_, err = s.RenameProject(ctx, "", "x")
+	errstest.AssertCode(t, err, errs.StorageInvalid)
 }

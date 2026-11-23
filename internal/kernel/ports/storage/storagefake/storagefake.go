@@ -209,6 +209,28 @@ func (s *Store) Search(_ context.Context, q storage.Query) ([]storage.Observatio
 	return out, nil
 }
 
+func (s *Store) RenameProject(_ context.Context, from, to string) (int, error) {
+	if err := storage.ValidateRename(from, to); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, r := range s.records {
+		if r.obs.Project == from {
+			r.obs.Project = to
+			n++
+		}
+	}
+	for id, sess := range s.sessions {
+		if sess.Project == from {
+			sess.Project = to
+			s.sessions[id] = sess
+		}
+	}
+	return n, nil
+}
+
 func (s *Store) Pin(_ context.Context, id int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
