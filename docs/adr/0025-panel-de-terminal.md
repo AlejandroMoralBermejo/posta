@@ -4,7 +4,7 @@ date: 2026-11-23
 supersedes: null
 ---
 
-# ADR 0025 — Panel de terminal (TUI) de solo lectura
+# ADR 0025 — Panel de terminal (TUI)
 
 ## Contexto
 
@@ -40,7 +40,27 @@ Para ver el buzón, los dispositivos y la auditoría hacían falta varios comand
 - Primera dependencia de interfaz (Bubble Tea, Lip Gloss), que aumenta el tamaño del binario.
 - Sin acciones: para aceptar un emparejamiento o responder hay que salir a la CLI. Añadirlas exigiría confirmación explícita (iteración futura).
 
+## Actualización (#74): centro de control
+
+El Piloto pidió acciones, configuración y ayuda dentro del panel. Esto **sustituye la decisión de solo lectura**:
+
+- **Pestañas:**
+  - Buzón: leer, marcar leído, fijar, responder, borrar.
+  - Dispositivos: aceptar, rechazar, revocar, emparejar, ping.
+  - Auditoría: **agrupada** por suceso y sesión; Intro baja al grupo y después a cada entrada.
+  - Servicio: estado, levantar, parar («bajar la red»), red, instalar o desinstalar en Claude Code, verificar la auditoría.
+  - Configuración: interruptores y perfiles (ADR 0026).
+  - Ayuda: atajos y todos los comandos.
+- **Cada acción ejecuta el mismo comando de la CLI**, en el mismo proceso, con su validación, su auditoría y sus códigos de error. El panel no puede hacer nada que la CLI no permita.
+- Lo que cambia algo pide confirmación (`s`/`n`): aceptar, rechazar o revocar dispositivos, borrar, parar el servicio, desinstalar, perfiles e interruptores.
+- `/confiar` sigue fuera: la confianza es por sesión de agente y solo se concede desde ella.
+- **Estilo de `claudeops-tui`** (Fran):
+  - paleta adaptativa clara y oscura, según el color de fondo del terminal;
+  - «◆ posta», pestañas en píldora y línea separadora;
+  - tarjetas redondeadas y fila seleccionada como barra de color;
+  - una línea de atajos según el contexto.
+
 ## Referencias
 
 - [ADR 0023](0023-guardian-de-contaminacion.md), [ADR 0024](0024-auditoria.md)
-- Issue #28
+- Issues #28, #74

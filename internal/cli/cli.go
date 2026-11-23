@@ -120,6 +120,7 @@ Comandos:
   inbox [--unread] [--me ID] [--from X] [--text T]   buzón (filtros: para mí, de, texto)
   inbox read N                    leer un elemento (envuelto como información externa)
   inbox pin  N                    conservarlo tras reiniciar (memoria permanente)
+  inbox delete N                  borrar un elemento del buzón
   inbox reply N TEXTO|-           responder a un elemento recibido
   inbox wait [--timeout 10m] [--me ID] [--from X] [--text T]   esperar a que llegue algo
   msg DISPOSITIVO TEXTO|- [--to SESIÓN] [--me MI_ID] [--title]  mensaje a otro agente
@@ -133,7 +134,7 @@ Comandos:
   peers revoke  DISPOSITIVO       retirar la confianza (inmediato)
   audit [--event E] [--since 24h] [--text T] [--limit N]   registro de seguridad
   audit verify                    comprobar que el registro no se ha alterado
-  tui                             panel de terminal: buzón, dispositivos y auditoría (solo lectura)
+  tui                             panel de control: buzón, dispositivos, auditoría, servicio, configuración y ayuda
   config                          ver la configuración (ruta: config path)
   config get CLAVE | set CLAVE VALOR   leer o cambiar un ajuste (p. ej. seguridad.perfil estricto)
 
@@ -1138,6 +1139,7 @@ type tuiSource struct {
 	box   *inbox.Service
 	peers *peers.Service
 	log   *audit.Log
+	env   *env
 }
 
 func (s tuiSource) Inbox(ctx context.Context) ([]inbox.Item, error) { return s.box.List(ctx, false) }
@@ -1154,6 +1156,42 @@ func (s tuiSource) Audit(ctx context.Context) ([]audit.Entry, error) {
 }
 
 func (s tuiSource) Verify(ctx context.Context) (int, error) { return s.log.Verify(ctx) }
+
+func (s tuiSource) Config(context.Context) ([]config.Entry, error) {
+	path, err := s.env.configPath()
+	if err != nil {
+		return nil, err
+	}
+	c, err := config.Load(path)
+	return c.Entries(), err
+}
+
+// Status es la salida de `posta service status` (estado del servicio y de
+// la red), tal cual la vería el usuario en la CLI.
+func (s tuiSource) Status(ctx context.Context) string {
+	out, err := s.env.runCaptured(ctx, "service", "status")
+	if err != nil {
+		code, _ := errs.CodeOf(err)
+		return strings.TrimSpace(out + "\n" + code.String() + ": " + err.Error())
+	}
+	return out
+}
+
+func (s tuiSource) Help() string { return usage }
+
+// runCaptured ejecuta un comando de la CLI en este mismo proceso y devuelve
+// su salida. Es lo que usa el panel para sus acciones: el mismo código, la
+// misma validación y la misma auditoría que en la terminal.
+func (e *env) runCaptured(ctx context.Context, args ...string) (string, error) {
+	var out, errOut bytes.Buffer
+	sys := e.sys
+	sys.In, sys.Out, sys.Err = strings.NewReader(""), &out, &errOut
+	err := run(ctx, args, sys)
+	if err == nil && errOut.Len() > 0 && out.Len() == 0 {
+		return errOut.String(), nil
+	}
+	return out.String(), err
+}
 
 func (e *env) tui(ctx context.Context) error {
 	store, _, err := e.openStore()
@@ -1180,7 +1218,7 @@ func (e *env) tui(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = log.Close() }()
-	p := tea.NewProgram(tui.New(tuiSource{box: box, peers: peerSvc, log: log}),
+	p := tea.NewProgram(tui.New(tuiSource{box: box, peers: peerSvc, log: log, env: e}, e.runCaptured, kernel.Version),
 		tea.WithContext(ctx), tea.WithInput(e.sys.In), tea.WithOutput(e.sys.Out))
 	if _, err := p.Run(); err != nil && !errors.Is(err, tea.ErrProgramKilled) {
 		return errs.Wrap(errs.Internal, err, "panel de terminal")
@@ -1771,6 +1809,19 @@ func (e *env) inboxCmd(ctx context.Context, args []string) error {
 			}
 			fmt.Fprintln(w, "\n• sin leer · posta inbox read N")
 		})
+	case "delete":
+		if len(pos) != 1 {
+			return usageError{"inbox delete necesita el número del elemento"}
+		}
+		id, err := parseID(pos[0])
+		if err != nil {
+			return err
+		}
+		if err := box.Delete(ctx, id); err != nil {
+			return err
+		}
+		fmt.Fprintf(e.sys.Out, "#%d borrado del buzón.\n", id)
+		return nil
 	case "read", "pin":
 		if len(pos) != 1 {
 			return usageError{"inbox " + sub + " necesita el número del elemento"}

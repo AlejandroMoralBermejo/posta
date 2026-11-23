@@ -306,6 +306,10 @@ func itoa(n int64) string { b, _ := json.Marshal(n); return string(b) }
 
 // Pin conserva un elemento tras reiniciar: los traspasos pasan a memoria
 // permanente; los mensajes se guardan como memoria nueva.
+// Delete borra un elemento del buzón. Su copia volátil en la memoria (si no
+// está fijado) se purga igualmente al reiniciar.
+func (s *Service) Delete(ctx context.Context, id int64) error { return s.store.Delete(ctx, id) }
+
 func (s *Service) Pin(ctx context.Context, id int64, project string) (Item, error) {
 	it, err := s.store.Get(ctx, id)
 	if err != nil {

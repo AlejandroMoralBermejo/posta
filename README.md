@@ -108,7 +108,7 @@ El agente no puede cambiarla (la protege el guardián) y cada cambio queda en la
 posta tui
 ```
 
-Buzón, dispositivos y auditoría en una sola pantalla de la terminal, actualizándose solos. Es **de solo lectura**: para responder o emparejar se usan los comandos.
+Un centro de control en la terminal, con seis pestañas: **buzón** (leer, responder, fijar, borrar), **dispositivos** (aceptar, revocar, emparejar), **auditoría** (resumida; Intro para ver el detalle), **servicio** (levantarlo, pararlo, instalar en Claude Code), **configuración** y **ayuda** con todos los comandos. Lo que cambia algo te pide confirmación. `/confiar` no está: se escribe en la sesión del agente.
 
 > Implementación propia inspirada en [Engram](https://github.com/Gentleman-Programming/engram) (MIT), no un fork. "Engram" es marca registrada de su autor.
 
