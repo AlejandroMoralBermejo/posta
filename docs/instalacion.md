@@ -10,21 +10,19 @@ Guía para instalar Posta desde el código en **Linux, macOS o Windows** y compr
 
 ## Instalar (una línea)
 
-El repositorio es privado: Go lo descarga con **tu acceso de git** al repositorio (`GOPRIVATE`), sin otros programas. Después, `posta setup` configura tus agentes (Claude Code, OpenCode), el servicio y la contraseña.
-
-**Linux / macOS:**
+El repositorio es privado: Go lo descarga con **tu acceso de git** al repositorio. Una sola vez por equipo, dile a Go que es privado:
 
 ```bash
-GOPRIVATE=github.com/AlejandroMoralBermejo CGO_ENABLED=0 go install -trimpath -ldflags="-s -w" github.com/AlejandroMoralBermejo/posta/cmd/posta@latest && "$(go env GOPATH)/bin/posta" setup
+go env -w GOPRIVATE=github.com/AlejandroMoralBermejo
 ```
 
-**Windows (PowerShell):**
+Y a partir de ahí (igual en Linux, macOS y Windows):
 
-```powershell
-$env:GOPRIVATE="github.com/AlejandroMoralBermejo"; $env:CGO_ENABLED="0"; go install -trimpath -ldflags="-s -w" github.com/AlejandroMoralBermejo/posta/cmd/posta@latest; & "$(go env GOPATH)\bin\posta.exe" setup
+```bash
+go install github.com/AlejandroMoralBermejo/posta/cmd/posta@latest && posta setup
 ```
 
-`go install` deja el binario en `$(go env GOPATH)/bin` (normalmente `~/go/bin`): añádelo a tu `PATH` si no lo está.
+`posta setup` configura tus agentes (Claude Code, OpenCode), el servicio y la contraseña. `go install` deja el binario en `$(go env GOPATH)/bin` (normalmente `~/go/bin`): debe estar en tu `PATH`.
 
 ## Actualizar
 

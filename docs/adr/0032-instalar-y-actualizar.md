@@ -17,7 +17,7 @@ Hay dos restricciones:
 ## Decisión
 
 - **Fuente: el propio repositorio, a través de Go.** `go install …@latest` con `GOPRIVATE` descarga el módulo privado con las credenciales de git del usuario. Es el mecanismo que `gentle-ai` usa en Windows, y Go y el acceso al repositorio ya están en los equipos.
-- **Instalar con una línea:** `go install … && posta setup`.
+- **Instalar con una línea:** `go install …/cmd/posta@latest && posta setup`, tras fijar una vez `go env -w GOPRIVATE=github.com/AlejandroMoralBermejo`. Sin `CGO_ENABLED` (Posta no usa C) ni flags: el primer `posta upgrade` recompila optimizado.
 - **`posta setup`**, el asistente:
   - detecta Claude Code y OpenCode;
   - pregunta en cuáles instalar Posta;
