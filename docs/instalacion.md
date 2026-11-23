@@ -59,9 +59,30 @@ posta net ping pc
 | `transport.peer_not_found` (salida 3) | Ese nombre no está en la red; revisa `posta net status` |
 | `transport.unavailable` (salida 7) | Tailscale no está en marcha o no tiene sesión iniciada en este dispositivo |
 
+## Servicio residente (arranque automático)
+
+Para que Posta esté siempre escuchando, sin tener `posta net serve` abierto:
+
+```bash
+posta service install --dry-run   # ver qué haría
+posta service install             # instalar y arrancar ya
+posta service status              # ¿instalado? ¿responde?
+posta service uninstall
+```
+
+| Sistema | Qué instala (sin administrador) |
+|---|---|
+| Linux | Unidad `systemd --user` `posta.service`; se relanza si falla |
+| macOS | LaunchAgent `io.github.alejandromoralbermejo.posta` |
+| Windows | Valor `Posta` en `HKCU\…\Run` que lanza el servicio **sin ventana** y lo relanza si termina |
+
+El log queda en el directorio de datos (`daemon.log`). Lo recibido de otros dispositivos se borra al **reiniciar el ordenador**, no al reiniciar Posta.
+
+> **macOS — Gatekeeper:** compilado desde el código no hay problema. Si descargas un binario y macOS lo bloquea: `xattr -d com.apple.quarantine ~/.local/bin/posta`.
+
 ## Emparejar dos dispositivos
 
-Hasta que exista el servicio residente, el dispositivo que **recibe** la solicitud debe tener `posta net serve` en marcha.
+El dispositivo que **recibe** la solicitud debe tener el servicio en marcha (`posta service install`, o `posta net serve` en una terminal).
 
 ```bash
 # En el portátil:

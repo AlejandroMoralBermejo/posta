@@ -15,15 +15,30 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport/transportfake"
 	"github.com/AlejandroMoralBermejo/posta/internal/mcpserver"
+	"github.com/AlejandroMoralBermejo/posta/internal/service"
 )
 
 type harness struct {
-	t   *testing.T
-	env map[string]string
-	reg *recRegistrar
-	bin string
-	net transport.Transport
+	t       *testing.T
+	env     map[string]string
+	reg     *recRegistrar
+	bin     string
+	net     transport.Transport
+	svc     *fakeManager
+	svcOpts service.Options
 }
+
+type fakeManager struct{ installed bool }
+
+func (f *fakeManager) Install(context.Context) (service.Report, error) {
+	f.installed = true
+	return service.Report{Changes: []string{"instalar"}}, nil
+}
+func (f *fakeManager) Uninstall(context.Context) (service.Report, error) {
+	f.installed = false
+	return service.Report{Changes: []string{"desinstalar"}}, nil
+}
+func (f *fakeManager) Installed(context.Context) (bool, error) { return f.installed, nil }
 
 type recRegistrar struct{ calls []string }
 
@@ -37,7 +52,7 @@ func (r *recRegistrar) Remove(_ context.Context, name string) error {
 }
 
 func newHarness(t *testing.T) *harness {
-	return &harness{t: t, reg: &recRegistrar{}, bin: t.TempDir(), env: map[string]string{
+	return &harness{t: t, reg: &recRegistrar{}, bin: t.TempDir(), svc: &fakeManager{}, env: map[string]string{
 		"POSTA_DATA_DIR": t.TempDir(),
 		"POSTA_PROJECT":  "posta",
 	}}
@@ -54,6 +69,11 @@ func (h *harness) run(stdin string, args ...string) (string, string, int) {
 		Executable: func() (string, error) { return filepath.Join(h.bin, "posta"), nil },
 		Registrar:  h.reg,
 		Network:    func(int) transport.Transport { return h.net },
+		BootID:     func() (string, error) { return "boot-test", nil },
+		Service: func(o service.Options) (service.Manager, error) {
+			h.svcOpts = o
+			return h.svc, nil
+		},
 	})
 	return out.String(), errOut.String(), code
 }
@@ -276,7 +296,8 @@ func TestNetStatusAndPingFromCLI(t *testing.T) {
 				}
 				return ""
 			}, Getwd: os.Getwd,
-			Network: func(int) transport.Transport { return pc }})
+			Network: func(int) transport.Transport { return pc },
+			BootID:  func() (string, error) { return "boot-pc", nil }})
 		close(done)
 	}()
 	defer func() { cancel(); <-done }()
@@ -313,7 +334,8 @@ func TestPeersPairingFromCLI(t *testing.T) {
 	pcIO := func(stdin string, out, errOut *bytes.Buffer) cli.IO {
 		return cli.IO{In: strings.NewReader(stdin), Out: out, Err: errOut,
 			Getenv: func(k string) string { return pcEnv[k] }, Getwd: os.Getwd,
-			Network: func(int) transport.Transport { return pc }}
+			Network: func(int) transport.Transport { return pc },
+			BootID:  func() (string, error) { return "boot-pc", nil }}
 	}
 	go func() {
 		var out, errOut bytes.Buffer
@@ -377,5 +399,45 @@ func waitServing(t *testing.T, n *transportfake.Network, id string, done <-chan 
 		default:
 			runtime.Gosched()
 		}
+	}
+}
+
+func TestServiceInstallAndStatusFromCLI(t *testing.T) {
+	n := transportfake.NewNetwork()
+	me := n.Join(transport.Peer{ID: "n1", Name: "portatil", User: "ana@example.com", Addr: "100.64.0.1"})
+	h := newHarness(t)
+	h.net = me
+
+	out, _, code := h.run("", "service", "status")
+	if code != 0 || !strings.Contains(out, "no instalado") || !strings.Contains(out, "no responde") {
+		t.Fatalf("status inicial: %d %q", code, out)
+	}
+	out, stderr, code := h.run("", "service", "install")
+	if code != 0 || !h.svc.installed || !strings.Contains(out, "daemon.log") {
+		t.Fatalf("install: %d %q %q", code, out, stderr)
+	}
+	if h.svcOpts.DataDir != h.env["POSTA_DATA_DIR"] || !filepath.IsAbs(h.svcOpts.Binary) {
+		t.Fatalf("opciones del servicio: %+v", h.svcOpts)
+	}
+
+	// Con el servicio en marcha, status lo ve responder.
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		var o, e bytes.Buffer
+		cli.Run(ctx, []string{"daemon"}, cli.IO{In: strings.NewReader(""), Out: &o, Err: &e,
+			Getenv: func(k string) string { return h.env[k] }, Getwd: os.Getwd,
+			Network: func(int) transport.Transport { return me },
+			BootID:  func() (string, error) { return "boot-x", nil }})
+		close(done)
+	}()
+	defer func() { cancel(); <-done }()
+	waitServing(t, n, "n1", done)
+	out, _, _ = h.run("", "service", "status")
+	if !strings.Contains(out, "instalado") || !strings.Contains(out, "en marcha") || !strings.Contains(out, "arranque boot-x") {
+		t.Fatalf("status con servicio: %q", out)
+	}
+	if out, _, code := h.run("", "service", "uninstall"); code != 0 || h.svc.installed || !strings.Contains(out, "desinstalar") {
+		t.Fatalf("uninstall: %d %q", code, out)
 	}
 }

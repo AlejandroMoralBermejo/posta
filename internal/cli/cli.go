@@ -22,6 +22,8 @@ import (
 
 	"github.com/AlejandroMoralBermejo/posta/adapters/claudecode"
 
+	"github.com/AlejandroMoralBermejo/posta/internal/bootid"
+	"github.com/AlejandroMoralBermejo/posta/internal/daemon"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/events"
@@ -32,6 +34,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/sqlitestore"
 	"github.com/AlejandroMoralBermejo/posta/internal/mcpserver"
 	"github.com/AlejandroMoralBermejo/posta/internal/migrate/engram"
+	"github.com/AlejandroMoralBermejo/posta/internal/service"
 	"github.com/AlejandroMoralBermejo/posta/plugins/peers"
 	"github.com/AlejandroMoralBermejo/posta/plugins/tailscale"
 )
@@ -49,6 +52,10 @@ type IO struct {
 	Registrar claudecode.Registrar
 	// Network crea el transporte entre dispositivos (en los tests, uno simulado).
 	Network func(port int) transport.Transport
+	// BootID devuelve el id del arranque del sistema.
+	BootID func() (string, error)
+	// Service crea el gestor del servicio residente para este sistema.
+	Service func(o service.Options) (service.Manager, error)
 }
 
 // System devuelve el entorno real del proceso.
@@ -64,6 +71,11 @@ func System() IO {
 		Registrar: claudecode.CLIRegistrar{},
 		Network: func(port int) transport.Transport {
 			return tailscale.New(&local.Client{}, kernel.Version, tailscale.WithPort(port))
+		},
+		BootID: bootid.Current,
+		Service: func(o service.Options) (service.Manager, error) {
+			o.Start = startDetached
+			return service.New(runtime.GOOS, o)
 		},
 	}
 }
@@ -91,8 +103,10 @@ Comandos:
   hook claudecode session-start|session-end   (lo invoca Claude Code)
   import engram [--db RUTA] [--dry-run]       importa la memoria de Engram (no la modifica)
   net status                      este dispositivo y los demás de la red (Tailscale)
-  net serve  [--port]             atiende a otros dispositivos (ping y emparejamiento)
+  net serve  [--port]             igual que daemon, en primer plano
   net ping   DISPOSITIVO [--port] comprueba que otro dispositivo con Posta responde
+  daemon [--port] [--log FICHERO] servicio residente en primer plano
+  service install|uninstall|status [--dry-run]  arranque automático con la sesión
   peers                           dispositivos emparejados y solicitudes
   peers pair    DISPOSITIVO       pedir emparejamiento (el otro debe aceptarlo)
   peers pending                   solicitudes por aceptar
@@ -183,6 +197,10 @@ func run(ctx context.Context, args []string, sys IO) error {
 		return e.net(ctx, rest[1:])
 	case "peers":
 		return e.peers(ctx, rest[1:])
+	case "daemon":
+		return e.daemon(ctx, rest[1:])
+	case "service":
+		return e.service(ctx, rest[1:])
 	}
 	return usageError{fmt.Sprintf("comando desconocido %q", rest[0])}
 }
@@ -755,19 +773,6 @@ func (e *env) projectRename(ctx context.Context, args []string) error {
 
 // ---- red ---------------------------------------------------------------------------
 
-// PingKind es el tipo de petición de prueba de red.
-const PingKind = "net.ping.v1"
-
-// PingReply es la respuesta a un ping: quién responde y cómo ve al remitente.
-type PingReply struct {
-	Name   string `json:"name"`
-	User   string `json:"user"`
-	OS     string `json:"os"`
-	Posta  string `json:"posta"`
-	SeenAs string `json:"seen_as"`
-	SeenBy string `json:"seen_as_user"`
-}
-
 func (e *env) port(f flags) *int {
 	def := tailscale.DefaultPort
 	if p, err := strconv.Atoi(e.sys.Getenv("POSTA_PORT")); err == nil && p > 0 {
@@ -809,25 +814,7 @@ func (e *env) net(ctx context.Context, args []string) error {
 		})
 
 	case "serve":
-		self, err := tr.Self(ctx)
-		if err != nil {
-			return err
-		}
-		svc, closeFn, err := e.openPeers(tr)
-		if err != nil {
-			return err
-		}
-		defer closeFn()
-		fmt.Fprintf(e.sys.Out, "Posta escuchando en %s:%d como %s (%s). Ctrl+C para parar.\n", self.Addr, *port, self.Name, self.User)
-		open := map[string]bool{PingKind: true}
-		return tr.Serve(ctx, svc.Gate(open, func(_ context.Context, from transport.Peer, req transport.Request) (transport.Response, error) {
-			if req.Kind != PingKind {
-				return transport.Response{}, errs.New(errs.TransportUnknownKind, req.Kind)
-			}
-			fmt.Fprintf(e.sys.Out, "ping de %s (%s)\n", from.Name, from.User)
-			b, _ := json.Marshal(PingReply{Name: self.Name, User: self.User, OS: runtime.GOOS, Posta: kernel.Version, SeenAs: from.Name, SeenBy: from.User})
-			return transport.Response{Payload: b}, nil
-		}))
+		return e.runDaemon(ctx, tr, e.sys.Out)
 
 	case "ping":
 		if len(pos) != 1 {
@@ -838,11 +825,11 @@ func (e *env) net(ctx context.Context, args []string) error {
 			return err
 		}
 		start := time.Now()
-		resp, err := tr.Send(ctx, to, transport.Request{Kind: PingKind, Payload: []byte("{}")})
+		resp, err := tr.Send(ctx, to, transport.Request{Kind: daemon.PingKind, Payload: []byte("{}")})
 		if err != nil {
 			return err
 		}
-		var r PingReply
+		var r daemon.PingReply
 		if err := json.Unmarshal(resp.Payload, &r); err != nil {
 			return errs.Wrap(errs.TransportRemoteError, err, "respuesta de ping")
 		}
@@ -1000,4 +987,132 @@ func (e *env) selfName(ctx context.Context, tr transport.Transport) string {
 		return self.Name
 	}
 	return "ESTE_DISPOSITIVO"
+}
+
+// ---- servicio residente ---------------------------------------------------------------
+
+func (e *env) runDaemon(ctx context.Context, tr transport.Transport, log io.Writer) error {
+	boot, err := e.sys.BootID()
+	if err != nil {
+		return errs.Wrap(errs.Internal, err, "id de arranque")
+	}
+	store, _, err := e.openStore()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	peerSvc, closePeers, err := e.openPeers(tr)
+	if err != nil {
+		return err
+	}
+	defer closePeers()
+	bus := events.NewBus(func(sub string, ev events.Event, err error) {
+		fmt.Fprintf(log, "posta: %s: %v\n", sub, err)
+	})
+	return daemon.Run(ctx, daemon.Config{Store: store, Bus: bus, Net: tr, Peers: peerSvc, BootID: boot, Version: kernel.Version, Log: log})
+}
+
+func (e *env) daemon(ctx context.Context, args []string) error {
+	f := newFlags("daemon")
+	port := e.port(f)
+	logPath := f.String("log", "", "")
+	if _, err := f.parse(args); err != nil {
+		return err
+	}
+	log := e.sys.Out
+	if *logPath != "" {
+		if err := os.MkdirAll(filepath.Dir(*logPath), 0o700); err != nil {
+			return errs.Wrap(errs.Internal, err, "crear el directorio del log")
+		}
+		lf, err := os.OpenFile(*logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return errs.Wrap(errs.Internal, err, "abrir "+*logPath)
+		}
+		defer func() { _ = lf.Close() }()
+		log = lf
+	}
+	return e.runDaemon(ctx, e.sys.Network(*port), log)
+}
+
+func (e *env) service(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return usageError{"falta el subcomando de service (install, uninstall, status)"}
+	}
+	f := newFlags("service " + args[0])
+	dry := f.Bool("dry-run", false, "")
+	port := e.port(f)
+	if _, err := f.parse(args[1:]); err != nil {
+		return err
+	}
+	bin, err := e.sys.Executable()
+	if err != nil {
+		return errs.Wrap(errs.Internal, err, "ruta del ejecutable")
+	}
+	dir, err := e.resolveDataDir()
+	if err != nil {
+		return err
+	}
+	home := e.sys.Getenv("HOME")
+	if home == "" {
+		home = e.sys.Getenv("USERPROFILE")
+	}
+	m, err := e.sys.Service(service.Options{Binary: bin, DataDir: dir, Home: home, Config: e.sys.Getenv("XDG_CONFIG_HOME"),
+		UID: fmt.Sprint(os.Getuid()), DryRun: *dry})
+	if err != nil {
+		return err
+	}
+	print := func(rep service.Report) {
+		for _, c := range rep.Changes {
+			prefix := "✓"
+			if *dry {
+				prefix = "(simulación)"
+			}
+			fmt.Fprintln(e.sys.Out, prefix, c)
+		}
+		for _, n := range rep.Notes {
+			fmt.Fprintln(e.sys.Out, "·", n)
+		}
+	}
+	switch args[0] {
+	case "install":
+		rep, err := m.Install(ctx)
+		print(rep)
+		if err == nil && !*dry {
+			fmt.Fprintf(e.sys.Out, "Log: %s\nComprueba con: posta service status\n", filepath.Join(dir, "daemon.log"))
+		}
+		return err
+	case "uninstall":
+		rep, err := m.Uninstall(ctx)
+		print(rep)
+		return err
+	case "status":
+		installed, err := m.Installed(ctx)
+		if err != nil {
+			return err
+		}
+		running, detail := e.selfPing(ctx, *port)
+		return e.emit(*f.json, map[string]any{"installed": installed, "running": running, "detail": detail}, func(w io.Writer) {
+			fmt.Fprintf(w, "Arranque automático: %s\n", map[bool]string{true: "instalado", false: "no instalado (posta service install)"}[installed])
+			fmt.Fprintf(w, "Servicio: %s\n", detail)
+		})
+	}
+	return usageError{fmt.Sprintf("subcomando desconocido \"service %s\"", args[0])}
+}
+
+// selfPing comprueba que el servicio de este dispositivo responde por la red.
+func (e *env) selfPing(ctx context.Context, port int) (bool, string) {
+	tr := e.sys.Network(port)
+	self, err := tr.Self(ctx)
+	if err != nil {
+		return false, "sin red: " + err.Error()
+	}
+	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	resp, err := tr.Send(pctx, self, transport.Request{Kind: daemon.PingKind, Payload: []byte("{}")})
+	if err != nil {
+		return false, "no responde (" + err.Error() + ")"
+	}
+	var r daemon.PingReply
+	_ = json.Unmarshal(resp.Payload, &r)
+	return true, fmt.Sprintf("en marcha en %s:%d (Posta %s, arranque %s)", self.Addr, port, r.Posta, r.BootID)
 }
