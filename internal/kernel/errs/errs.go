@@ -89,7 +89,12 @@ var (
 	TransportPeerNotFound = def("transport.peer_not_found", "No hay ningún dispositivo con ese nombre en la red", ExitNotFound, MCPNotFound)
 	TransportUnreachable  = def("transport.unreachable", "El dispositivo no responde (apagado, sin Posta o sin red)", ExitUnavailable, MCPUnavailable)
 	TransportUnknownKind  = def("transport.unknown_kind", "El dispositivo remoto no atiende ese tipo de petición", ExitInvalid, MCPInvalidParams)
-	TransportRemoteError  = def("transport.remote_error", "El dispositivo remoto devolvió un error sin código conocido", ExitInternal, MCPInternal)
+	PeerNotTrusted        = def("peer.not_trusted", "El dispositivo no está emparejado o se revocó su confianza", ExitDenied, MCPDenied)
+	PeerNotFound          = def("peer.not_found", "No hay ningún par ni solicitud con ese nombre", ExitNotFound, MCPNotFound)
+	PeerIsSelf            = def("peer.self", "Un dispositivo no puede emparejarse consigo mismo", ExitInvalid, MCPInvalidParams)
+	PeerTooManyRequests   = def("peer.too_many_requests", "Hay demasiadas solicitudes de emparejamiento pendientes", ExitUnavailable, MCPUnavailable)
+
+	TransportRemoteError = def("transport.remote_error", "El dispositivo remoto devolvió un error sin código conocido", ExitInternal, MCPInternal)
 )
 
 // Catalog devuelve todos los códigos, ordenados por identificador.

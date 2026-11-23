@@ -209,3 +209,26 @@ func TestTransportIsSharedThroughTheKernel(t *testing.T) {
 	errstest.AssertCode(t, err, errs.PluginCapabilityDenied)
 	errstest.AssertCode(t, consumer.handle.ProvideTransport(tr), errs.PluginCapabilityDenied)
 }
+
+func TestPublishOnlyDeclaredEvents(t *testing.T) {
+	r, bus := newRegistry(t)
+	p := &demo{m: plugin.Manifest{ID: "posta.a", Version: "1.0.0", MinKernel: "0.1.0", Publishes: []string{"par.emparejado.v1"}}}
+	if err := r.Register(p); err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Start(ctx)
+	var got []string
+	_ = bus.Subscribe(events.ParEmparejadoV1, "test", func(_ context.Context, e events.Event) error {
+		got = append(got, e.Name.String()+"@"+e.Origin)
+		return nil
+	})
+	if err := p.handle.Publish(ctx, events.Event{Name: events.ParEmparejadoV1}); err != nil {
+		t.Fatal(err)
+	}
+	errstest.AssertCode(t, p.handle.Publish(ctx, events.Event{Name: events.ParRevocadoV1}), errs.PluginCapabilityDenied)
+	if fmt.Sprint(got) != "[par.emparejado.v1@posta.a]" {
+		t.Fatalf("eventos = %v", got)
+	}
+	r2, _ := newRegistry(t)
+	errstest.AssertCode(t, r2.Register(&demo{m: plugin.Manifest{ID: "posta.b", Version: "1.0.0", MinKernel: "0.1.0", Publishes: []string{"par.inventado.v1"}}}), errs.EventUnknown)
+}

@@ -59,6 +59,26 @@ posta net ping pc
 | `transport.peer_not_found` (salida 3) | Ese nombre no está en la red; revisa `posta net status` |
 | `transport.unavailable` (salida 7) | Tailscale no está en marcha o no tiene sesión iniciada en este dispositivo |
 
+## Emparejar dos dispositivos
+
+Hasta que exista el servicio residente, el dispositivo que **recibe** la solicitud debe tener `posta net serve` en marcha.
+
+```bash
+# En el portátil:
+posta peers pair pc
+# Solicitud enviada a pc. Ahora, en pc: posta peers accept alejandro-portatil
+
+# En el PC (con `posta net serve` en otra terminal):
+posta peers pending
+posta peers accept alejandro-portatil
+
+# De vuelta en el portátil (si no estaba escuchando cuando pc aceptó):
+posta peers pair pc      # → "pc ya te había aceptado: emparejamiento completo"
+posta peers              # pc: de confianza
+```
+
+Un dispositivo no emparejado puede hacer ping y pedir emparejamiento, pero cualquier otra petición se rechaza con `peer.not_trusted` (salida 6). `posta peers revoke DISPOSITIVO` retira la confianza al momento.
+
 ## Conectar con Claude Code (opcional)
 
 ```bash

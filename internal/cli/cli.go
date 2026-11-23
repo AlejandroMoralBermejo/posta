@@ -32,6 +32,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/sqlitestore"
 	"github.com/AlejandroMoralBermejo/posta/internal/mcpserver"
 	"github.com/AlejandroMoralBermejo/posta/internal/migrate/engram"
+	"github.com/AlejandroMoralBermejo/posta/plugins/peers"
 	"github.com/AlejandroMoralBermejo/posta/plugins/tailscale"
 )
 
@@ -90,8 +91,14 @@ Comandos:
   hook claudecode session-start|session-end   (lo invoca Claude Code)
   import engram [--db RUTA] [--dry-run]       importa la memoria de Engram (no la modifica)
   net status                      este dispositivo y los demás de la red (Tailscale)
-  net serve  [--port]             atiende pings de otros dispositivos (prueba de red)
+  net serve  [--port]             atiende a otros dispositivos (ping y emparejamiento)
   net ping   DISPOSITIVO [--port] comprueba que otro dispositivo con Posta responde
+  peers                           dispositivos emparejados y solicitudes
+  peers pair    DISPOSITIVO       pedir emparejamiento (el otro debe aceptarlo)
+  peers pending                   solicitudes por aceptar
+  peers accept  DISPOSITIVO       aceptar una solicitud
+  peers reject  DISPOSITIVO       rechazar una solicitud
+  peers revoke  DISPOSITIVO       retirar la confianza (inmediato)
 
 Opciones comunes: --json (salida JSON). "-" en --content lee de la entrada estándar.
 Entorno: POSTA_DATA_DIR, POSTA_PROJECT.
@@ -174,6 +181,8 @@ func run(ctx context.Context, args []string, sys IO) error {
 		return e.importCmd(ctx, rest[1:])
 	case "net":
 		return e.net(ctx, rest[1:])
+	case "peers":
+		return e.peers(ctx, rest[1:])
 	}
 	return usageError{fmt.Sprintf("comando desconocido %q", rest[0])}
 }
@@ -804,15 +813,21 @@ func (e *env) net(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		svc, closeFn, err := e.openPeers(tr)
+		if err != nil {
+			return err
+		}
+		defer closeFn()
 		fmt.Fprintf(e.sys.Out, "Posta escuchando en %s:%d como %s (%s). Ctrl+C para parar.\n", self.Addr, *port, self.Name, self.User)
-		return tr.Serve(ctx, func(_ context.Context, from transport.Peer, req transport.Request) (transport.Response, error) {
+		open := map[string]bool{PingKind: true}
+		return tr.Serve(ctx, svc.Gate(open, func(_ context.Context, from transport.Peer, req transport.Request) (transport.Response, error) {
 			if req.Kind != PingKind {
 				return transport.Response{}, errs.New(errs.TransportUnknownKind, req.Kind)
 			}
 			fmt.Fprintf(e.sys.Out, "ping de %s (%s)\n", from.Name, from.User)
 			b, _ := json.Marshal(PingReply{Name: self.Name, User: self.User, OS: runtime.GOOS, Posta: kernel.Version, SeenAs: from.Name, SeenBy: from.User})
 			return transport.Response{Payload: b}, nil
-		})
+		}))
 
 	case "ping":
 		if len(pos) != 1 {
@@ -837,4 +852,152 @@ func (e *env) net(ctx context.Context, args []string) error {
 		})
 	}
 	return usageError{fmt.Sprintf("subcomando desconocido \"net %s\"", args[0])}
+}
+
+// ---- emparejamiento ------------------------------------------------------------------
+
+func (e *env) openPeers(tr transport.Transport) (*peers.Service, func(), error) {
+	dir, err := e.resolveDataDir()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, nil, errs.Wrap(errs.StorageFailure, err, "crear "+dir)
+	}
+	path := filepath.Join(dir, "peers.db")
+	if f, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE, 0o600); err == nil {
+		_ = f.Close()
+	}
+	store, err := peers.OpenSQLite(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return peers.New(store, tr), func() { _ = store.Close() }, nil
+}
+
+var stateLabel = map[string]string{
+	peers.StateTrusted: "de confianza",
+	peers.StatePending: "pendiente de aceptar aquí",
+	peers.StateRevoked: "revocado",
+}
+
+func (e *env) peers(ctx context.Context, args []string) error {
+	sub := "list"
+	if len(args) > 0 {
+		sub, args = args[0], args[1:]
+	}
+	f := newFlags("peers " + sub)
+	port := e.port(f)
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	tr := e.sys.Network(*port)
+	svc, closeFn, err := e.openPeers(tr)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	need := func(n int) error {
+		if len(pos) != n {
+			return usageError{"peers " + sub + " necesita el nombre del dispositivo"}
+		}
+		return nil
+	}
+	switch sub {
+	case "list", "pending":
+		var recs []peers.Record
+		if sub == "list" {
+			recs, err = svc.List(ctx)
+		} else {
+			recs, err = svc.Pending(ctx)
+		}
+		if err != nil {
+			return err
+		}
+		online := map[string]bool{}
+		if devs, err := tr.Devices(ctx); err == nil {
+			for _, d := range devs {
+				online[d.ID] = d.Online
+			}
+		}
+		return e.emit(*f.json, recs, func(w io.Writer) {
+			if len(recs) == 0 {
+				if sub == "pending" {
+					fmt.Fprintln(w, "No hay solicitudes pendientes.")
+				} else {
+					fmt.Fprintln(w, "Aún no hay dispositivos emparejados. Empieza con: posta peers pair DISPOSITIVO")
+				}
+				return
+			}
+			for _, r := range recs {
+				label := stateLabel[r.State]
+				if r.State == peers.StateTrusted && !r.RemoteAccepted {
+					label += " (falta que acepte en " + r.Name + ")"
+				}
+				conn := "desconectado"
+				if online[r.ID] {
+					conn = "en línea"
+				}
+				fmt.Fprintf(w, "  %-22s %-32s %-42s %s\n", r.Name, r.User, label, conn)
+			}
+		})
+	case "pair":
+		if err := need(1); err != nil {
+			return err
+		}
+		r, err := svc.Pair(ctx, pos[0])
+		if err != nil {
+			return err
+		}
+		return e.emit(*f.json, r, func(w io.Writer) {
+			if r.RemoteAccepted {
+				fmt.Fprintf(w, "%s ya te había aceptado: emparejamiento completo.\n", r.Name)
+				return
+			}
+			fmt.Fprintf(w, "Solicitud enviada a %s (%s).\nAhora, en %s: posta peers accept %s\n", r.Name, r.User, r.Name, e.selfName(ctx, tr))
+		})
+	case "accept":
+		if err := need(1); err != nil {
+			return err
+		}
+		r, notified, err := svc.Accept(ctx, pos[0])
+		if err != nil {
+			return err
+		}
+		return e.emit(*f.json, map[string]any{"peer": r, "notified": notified}, func(w io.Writer) {
+			fmt.Fprintf(w, "%s es ahora de confianza.\n", r.Name)
+			if !notified {
+				fmt.Fprintf(w, "(No se pudo avisar a %s ahora; lo sabrá cuando vuelva a pedir emparejamiento.)\n", r.Name)
+			}
+		})
+	case "reject", "revoke":
+		if err := need(1); err != nil {
+			return err
+		}
+		var r peers.Record
+		if sub == "reject" {
+			r, err = svc.Reject(ctx, pos[0])
+		} else {
+			r, err = svc.Revoke(ctx, pos[0])
+		}
+		if err != nil {
+			return err
+		}
+		return e.emit(*f.json, r, func(w io.Writer) {
+			if sub == "reject" {
+				fmt.Fprintf(w, "Solicitud de %s rechazada.\n", r.Name)
+			} else {
+				fmt.Fprintf(w, "%s ya no es de confianza.\n", r.Name)
+			}
+		})
+	}
+	return usageError{fmt.Sprintf("subcomando desconocido \"peers %s\"", sub)}
+}
+
+func (e *env) selfName(ctx context.Context, tr transport.Transport) string {
+	if self, err := tr.Self(ctx); err == nil {
+		return self.Name
+	}
+	return "ESTE_DISPOSITIVO"
 }

@@ -221,6 +221,8 @@ Reglas tomadas de Haga-harness: el guardián de seguridad pertenece al núcleo y
 | `sesion.iniciada.v1` | Empieza una sesión de agente |
 | `sesion.cerrada.v1` | Termina una sesión (con resumen) |
 | `nodo.arrancado.v1` | Arranca el servicio (dispara la purga de lo volátil) |
+| `par.emparejado.v1` | Un dispositivo pasa a ser de confianza |
+| `par.revocado.v1` | Se retira la confianza a un dispositivo |
 
 Los eventos llevan versión en el nombre. Los consumidores deben tolerar recibir el mismo evento más de una vez.
 

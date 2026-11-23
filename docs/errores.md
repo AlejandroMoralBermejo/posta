@@ -30,6 +30,10 @@ Reglas:
 | `transport.peer_not_found` | No hay ningún dispositivo con ese nombre en la red | 3 | -32001 |
 | `transport.unreachable` | El dispositivo no responde (apagado, sin Posta o sin red) | 7 | -32004 |
 | `transport.unknown_kind` | El dispositivo remoto no atiende ese tipo de petición | 4 | -32602 |
+| `peer.not_trusted` | El dispositivo no está emparejado o se revocó su confianza | 6 | -32003 |
+| `peer.not_found` | No hay ningún par ni solicitud con ese nombre | 3 | -32001 |
+| `peer.self` | Un dispositivo no puede emparejarse consigo mismo | 4 | -32602 |
+| `peer.too_many_requests` | Hay demasiadas solicitudes de emparejamiento pendientes | 7 | -32004 |
 | `transport.remote_error` | El dispositivo remoto devolvió un error sin código conocido | 1 | -32603 |
 
 ## Códigos de salida de la CLI

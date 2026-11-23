@@ -31,6 +31,13 @@ posta mem context             # ver lo último del proyecto
 posta import engram           # traer la memoria de Engram
 posta net status              # ver los dispositivos de la red
 posta net ping pc             # comprobar que otro dispositivo con Posta responde
+
+# Emparejar dispositivos (una vez por dispositivo)
+posta peers pair pc                     # pedir emparejamiento con "pc"
+posta peers pending                     # (en pc) ver quién lo pide
+posta peers accept alejandro-portatil   # (en pc) aceptar
+posta peers                             # ver dispositivos y su estado
+posta peers revoke pc                   # retirar la confianza
 ```
 
 Instalación y prueba de red paso a paso: [docs/instalacion.md](docs/instalacion.md).
@@ -40,12 +47,6 @@ Dentro de Claude Code no hace falta ningún comando: el agente guarda y busca so
 ### Próximamente
 
 ```bash
-# Emparejar dispositivos (una vez por dispositivo)
-posta peers pair pc                     # pedir emparejamiento con "pc"
-posta peers pending                     # (en pc) ver quién lo pide
-posta peers accept alejandro-portatil   # (en pc) aceptar
-posta peers                             # ver dispositivos y su estado
-
 # Pasar contexto y hablar entre agentes
 posta send pc                           # enviar el parte de relevo a pc
 posta ask pc                            # pedir a pc su último contexto
