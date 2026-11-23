@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	tea "charm.land/bubbletea/v2"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,6 +39,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/mcpserver"
 	"github.com/AlejandroMoralBermejo/posta/internal/migrate/engram"
 	"github.com/AlejandroMoralBermejo/posta/internal/service"
+	"github.com/AlejandroMoralBermejo/posta/internal/tui"
 	"github.com/AlejandroMoralBermejo/posta/plugins/audit"
 	"github.com/AlejandroMoralBermejo/posta/plugins/handoff"
 	"github.com/AlejandroMoralBermejo/posta/plugins/inbox"
@@ -129,6 +131,7 @@ Comandos:
   peers revoke  DISPOSITIVO       retirar la confianza (inmediato)
   audit [--event E] [--since 24h] [--text T] [--limit N]   registro de seguridad
   audit verify                    comprobar que el registro no se ha alterado
+  tui                             panel de terminal: buzón, dispositivos y auditoría (solo lectura)
 
 Opciones comunes: --json (salida JSON). "-" en --content lee de la entrada estándar.
 Entorno: POSTA_DATA_DIR, POSTA_PROJECT.
@@ -227,6 +230,8 @@ func run(ctx context.Context, args []string, sys IO) error {
 		return e.ask(ctx, rest[1:])
 	case "audit":
 		return e.audit(ctx, rest[1:])
+	case "tui":
+		return e.tui(ctx)
 	}
 	return usageError{fmt.Sprintf("comando desconocido %q", rest[0])}
 }
@@ -981,6 +986,63 @@ func (e *env) audit(ctx context.Context, args []string) error {
 			fmt.Fprintf(w, "%4d  %s  %-26s %s\n", en.Seq, en.At.Local().Format("2006-01-02 15:04:05"), en.Event, oneLine(string(en.Payload), 120))
 		}
 	})
+}
+
+// ---- panel de terminal ---------------------------------------------------------
+
+// tuiSource lee el estado para el panel. Solo lectura.
+type tuiSource struct {
+	box   *inbox.Service
+	peers *peers.Service
+	log   *audit.Log
+}
+
+func (s tuiSource) Inbox(ctx context.Context) ([]inbox.Item, error) { return s.box.List(ctx, false) }
+
+func (s tuiSource) Peers(ctx context.Context) ([]peers.Record, error) { return s.peers.List(ctx) }
+
+// Audit devuelve las entradas más recientes primero.
+func (s tuiSource) Audit(ctx context.Context) ([]audit.Entry, error) {
+	entries, err := s.log.List(ctx, audit.Filter{Limit: 500})
+	for i, j := 0, len(entries)-1; i < j; i, j = i+1, j-1 {
+		entries[i], entries[j] = entries[j], entries[i]
+	}
+	return entries, err
+}
+
+func (s tuiSource) Verify(ctx context.Context) (int, error) { return s.log.Verify(ctx) }
+
+func (e *env) tui(ctx context.Context) error {
+	store, _, err := e.openStore()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	box, closeInbox, err := e.openInbox(store)
+	if err != nil {
+		return err
+	}
+	defer closeInbox()
+	peerSvc, closePeers, err := e.openPeers(nil) // sin red: solo se listan
+	if err != nil {
+		return err
+	}
+	defer closePeers()
+	path, err := e.auditPath()
+	if err != nil {
+		return err
+	}
+	log, err := audit.Open(path, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = log.Close() }()
+	p := tea.NewProgram(tui.New(tuiSource{box: box, peers: peerSvc, log: log}),
+		tea.WithContext(ctx), tea.WithInput(e.sys.In), tea.WithOutput(e.sys.Out))
+	if _, err := p.Run(); err != nil && !errors.Is(err, tea.ErrProgramKilled) {
+		return errs.Wrap(errs.Internal, err, "panel de terminal")
+	}
+	return nil
 }
 
 // ---- importación ---------------------------------------------------------------
