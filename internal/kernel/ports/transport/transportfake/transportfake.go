@@ -95,7 +95,7 @@ func (x *Node) Resolve(ctx context.Context, name string) (transport.Peer, error)
 			return p, nil
 		}
 	}
-	return transport.Peer{}, errs.Newf(errs.TransportPeerNotFound, "%q", name)
+	return transport.Peer{}, transport.NotFound(devs, name)
 }
 
 func (x *Node) Serve(ctx context.Context, h transport.Handler) error {
@@ -145,7 +145,7 @@ func (x *Node) Send(ctx context.Context, to transport.Peer, req transport.Reques
 	if err != nil {
 		// Como en la red real: solo el código viaja; un error sin código llega como remote_error.
 		if code, ok := errs.CodeOf(err); ok {
-			return transport.Response{}, errs.New(code, err.Error())
+			return transport.Response{}, errs.New(code, to.Name+": "+transport.RemoteMessage(err))
 		}
 		return transport.Response{}, errs.Wrap(errs.TransportRemoteError, err, to.Name)
 	}
