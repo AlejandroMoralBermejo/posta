@@ -85,7 +85,14 @@ func (i Installer) SettingsPath(opts agent.InstallOptions) (string, error) {
 }
 
 // HookCommand es el comando que Claude Code ejecutará para un evento.
+//
+// En Windows, Claude Code ejecuta los hooks con Git Bash, que interpreta las
+// barras invertidas sin comillas como escapes y las elimina (issue #53). Por
+// eso la ruta se escribe con barras normales (C:/Users/…/posta.exe), que
+// Windows, Git Bash y PowerShell aceptan sin comillas. Solo se entrecomilla
+// si contiene espacios.
 func HookCommand(binary, sub string) string {
+	binary = strings.ReplaceAll(binary, `\`, "/")
 	if strings.ContainsAny(binary, " \t") {
 		binary = `"` + binary + `"`
 	}
