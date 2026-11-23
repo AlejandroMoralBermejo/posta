@@ -2163,7 +2163,17 @@ func (e *env) runDaemon(ctx context.Context, tr transport.Transport, log io.Writ
 	defer closeBus()
 	if e.sys.Executable != nil {
 		if exe, err := e.sys.Executable(); err == nil {
-			cleanupOldExecutables(exe) // restos de actualizaciones anteriores
+			// Restos de actualizaciones anteriores. Al arrancar, el binario
+			// viejo puede estar aún cerrándose (en Windows no se deja borrar):
+			// se reintenta un minuto después.
+			cleanupOldExecutables(exe)
+			go func() {
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Minute):
+					cleanupOldExecutables(exe)
+				}
+			}()
 		}
 	}
 	return daemon.Run(ctx, daemon.Config{Store: store, Bus: bus, Net: tr, Peers: peerSvc, Inbox: box, KeepReceived: !e.settings().Inbox.PurgeOnBoot,
