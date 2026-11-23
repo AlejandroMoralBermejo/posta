@@ -35,6 +35,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/mcpserver"
 	"github.com/AlejandroMoralBermejo/posta/internal/migrate/engram"
 	"github.com/AlejandroMoralBermejo/posta/internal/service"
+	"github.com/AlejandroMoralBermejo/posta/plugins/inbox"
 	"github.com/AlejandroMoralBermejo/posta/plugins/peers"
 	"github.com/AlejandroMoralBermejo/posta/plugins/tailscale"
 )
@@ -107,6 +108,9 @@ Comandos:
   net ping   DISPOSITIVO [--port] comprueba que otro dispositivo con Posta responde
   daemon [--port] [--log FICHERO] servicio residente en primer plano
   service install|uninstall|status [--dry-run]  arranque automático con la sesión
+  inbox [--unread]                buzón: traspasos y mensajes recibidos
+  inbox read N                    leer un elemento (envuelto como información externa)
+  inbox pin  N                    conservarlo tras reiniciar (memoria permanente)
   peers                           dispositivos emparejados y solicitudes
   peers pair    DISPOSITIVO       pedir emparejamiento (el otro debe aceptarlo)
   peers pending                   solicitudes por aceptar
@@ -201,6 +205,8 @@ func run(ctx context.Context, args []string, sys IO) error {
 		return e.daemon(ctx, rest[1:])
 	case "service":
 		return e.service(ctx, rest[1:])
+	case "inbox":
+		return e.inboxCmd(ctx, rest[1:])
 	}
 	return usageError{fmt.Sprintf("comando desconocido %q", rest[0])}
 }
@@ -258,12 +264,18 @@ func (e *env) mcp(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	svc, closeFn, err := e.open()
+	store, _, err := e.openStore()
 	if err != nil {
 		return err
 	}
-	defer closeFn()
-	return mcpserver.New(svc, project, kernel.Version).Run(ctx, &mcp.StdioTransport{})
+	defer func() { _ = store.Close() }()
+	box, closeInbox, err := e.openInbox(store)
+	if err != nil {
+		return err
+	}
+	defer closeInbox()
+	svc := memory.New(store, events.NewBus(nil))
+	return mcpserver.New(svc, project, kernel.Version, mcpserver.WithInbox(box)).Run(ctx, &mcp.StdioTransport{})
 }
 
 // ---- utilidades de flags -------------------------------------------------------
@@ -1006,10 +1018,15 @@ func (e *env) runDaemon(ctx context.Context, tr transport.Transport, log io.Writ
 		return err
 	}
 	defer closePeers()
+	box, closeInbox, err := e.openInbox(store)
+	if err != nil {
+		return err
+	}
+	defer closeInbox()
 	bus := events.NewBus(func(sub string, ev events.Event, err error) {
 		fmt.Fprintf(log, "posta: %s: %v\n", sub, err)
 	})
-	return daemon.Run(ctx, daemon.Config{Store: store, Bus: bus, Net: tr, Peers: peerSvc, BootID: boot, Version: kernel.Version, Log: log})
+	return daemon.Run(ctx, daemon.Config{Store: store, Bus: bus, Net: tr, Peers: peerSvc, Inbox: box, BootID: boot, Version: kernel.Version, Log: log})
 }
 
 func (e *env) daemon(ctx context.Context, args []string) error {
@@ -1115,4 +1132,103 @@ func (e *env) selfPing(ctx context.Context, port int) (bool, string) {
 	var r daemon.PingReply
 	_ = json.Unmarshal(resp.Payload, &r)
 	return true, fmt.Sprintf("en marcha en %s:%d (Posta %s, arranque %s)", self.Addr, port, r.Posta, r.BootID)
+}
+
+// ---- buzón -------------------------------------------------------------------------
+
+func (e *env) openInbox(store *sqlitestore.Store) (*inbox.Service, func(), error) {
+	dir, err := e.resolveDataDir()
+	if err != nil {
+		return nil, nil, err
+	}
+	path := filepath.Join(dir, "inbox.db")
+	if f, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE, 0o600); err == nil {
+		_ = f.Close()
+	}
+	box, err := inbox.OpenSQLite(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return inbox.New(box, store, e.sys.BootID, nil), func() { _ = box.Close() }, nil
+}
+
+func (e *env) inboxCmd(ctx context.Context, args []string) error {
+	sub := "list"
+	if len(args) > 0 && (args[0] == "list" || args[0] == "read" || args[0] == "pin") {
+		sub, args = args[0], args[1:]
+	}
+	f := newFlags("inbox " + sub)
+	unread := f.Bool("unread", false, "")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	store, _, err := e.openStore()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	box, closeInbox, err := e.openInbox(store)
+	if err != nil {
+		return err
+	}
+	defer closeInbox()
+	switch sub {
+	case "list":
+		items, err := box.List(ctx, *unread)
+		if err != nil {
+			return err
+		}
+		out := mcpserver.InboxListOut{Items: []mcpserver.InboxItem{}}
+		for _, it := range items {
+			out.Items = append(out.Items, mcpserver.FromInbox(it))
+		}
+		return e.emit(*f.json, out, func(w io.Writer) {
+			if len(out.Items) == 0 {
+				fmt.Fprintln(w, "El buzón está vacío.")
+				return
+			}
+			for _, it := range out.Items {
+				mark := " "
+				if !it.Read {
+					mark = "•"
+				}
+				pin := ""
+				if it.Pinned {
+					pin = " [fijado]"
+				}
+				fmt.Fprintf(w, "%s #%-4d %-9s de %-20s %s%s\n", mark, it.ID, it.Type, it.From, it.Title, pin)
+			}
+			fmt.Fprintln(w, "\n• sin leer · posta inbox read N")
+		})
+	case "read", "pin":
+		if len(pos) != 1 {
+			return usageError{"inbox " + sub + " necesita el número del elemento"}
+		}
+		id, err := parseID(pos[0])
+		if err != nil {
+			return err
+		}
+		if sub == "read" {
+			it, wrapped, err := box.Read(ctx, id)
+			if err != nil {
+				return err
+			}
+			return e.emit(*f.json, mcpserver.InboxReadOut{Item: mcpserver.FromInbox(it), Content: wrapped}, func(w io.Writer) {
+				fmt.Fprintln(w, wrapped)
+			})
+		}
+		project, err := e.resolveProject()
+		if err != nil {
+			return err
+		}
+		it, err := box.Pin(ctx, id, project)
+		if err != nil {
+			return err
+		}
+		return e.emit(*f.json, mcpserver.FromInbox(it), func(w io.Writer) {
+			fmt.Fprintf(w, "#%d fijado: se conservará tras reiniciar (memoria #%d).\n", it.ID, it.MemoryID)
+		})
+	}
+	return usageError{fmt.Sprintf("subcomando desconocido \"inbox %s\"", sub)}
 }

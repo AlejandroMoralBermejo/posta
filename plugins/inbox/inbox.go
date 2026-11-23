@@ -1,0 +1,231 @@
+// Package inbox es el buzón de Posta (ADR 0004, ADR 0005): recibe traspasos
+// y mensajes de dispositivos emparejados, los guarda como volátiles
+// (desaparecen al reiniciar el ordenador) y los entrega al agente siempre
+// envueltos como información externa (untrusted.Wrap).
+//
+// Los traspasos se guardan además como memoria volátil, para que mem_search
+// los encuentre mientras el equipo esté encendido; fijarlos los convierte en
+// memoria permanente.
+package inbox
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/storage"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/untrusted"
+)
+
+// KindDeliver es la petición que entrega algo al buzón de otro dispositivo.
+const KindDeliver = "inbox.deliver.v1"
+
+// Tipos de contenido.
+const (
+	TypeHandoff = "traspaso"
+	TypeMessage = "mensaje"
+)
+
+// MaxBody limita el tamaño de lo recibido.
+const MaxBody = 256 << 10
+
+// Delivery es lo que viaja entre dispositivos.
+type Delivery struct {
+	Type    string `json:"type"`               // traspaso | mensaje
+	Title   string `json:"title"`              // asunto
+	Body    string `json:"body"`               // contenido
+	Project string `json:"project,omitempty"`  // proyecto del remitente (traspasos)
+	ReplyTo int64  `json:"reply_to,omitempty"` // id del mensaje al que responde (en el buzón del destinatario)
+}
+
+// Item es un elemento del buzón.
+type Item struct {
+	ID         int64
+	Type       string
+	Title      string
+	Body       string
+	Project    string
+	ReplyTo    int64
+	FromID     string
+	FromName   string
+	FromUser   string
+	BootID     string
+	ReceivedAt time.Time
+	ReadAt     time.Time // cero si no se ha leído
+	Pinned     bool
+	MemoryID   int64 // memoria volátil asociada (traspasos)
+}
+
+// Memory es lo que el buzón usa de la memoria.
+type Memory interface {
+	Save(ctx context.Context, in storage.NewObservation) (storage.Observation, error)
+	Pin(ctx context.Context, id int64) error
+}
+
+// Service es el buzón de este dispositivo.
+type Service struct {
+	store  Store
+	memory Memory
+	boot   func() (string, error)
+	now    func() time.Time
+}
+
+// New crea el buzón. boot devuelve el id de arranque actual.
+func New(store Store, memory Memory, boot func() (string, error), now func() time.Time) *Service {
+	if now == nil {
+		now = time.Now
+	}
+	return &Service{store: store, memory: memory, boot: boot, now: now}
+}
+
+func validate(d Delivery) (Delivery, error) {
+	d.Title = strings.TrimSpace(d.Title)
+	switch {
+	case d.Type != TypeHandoff && d.Type != TypeMessage:
+		return d, errs.Newf(errs.Invalid, "tipo %q: se espera %q o %q", d.Type, TypeHandoff, TypeMessage)
+	case strings.TrimSpace(d.Body) == "":
+		return d, errs.New(errs.Invalid, "contenido vacío")
+	case len(d.Body) > MaxBody:
+		return d, errs.Newf(errs.Invalid, "contenido de más de %d bytes", MaxBody)
+	}
+	if d.Title == "" {
+		if d.Type == TypeHandoff {
+			d.Title = "Traspaso"
+		} else {
+			d.Title = "Mensaje"
+		}
+	}
+	return d, nil
+}
+
+// Receive guarda lo que llega de un dispositivo (ya filtrado por confianza).
+func (s *Service) Receive(ctx context.Context, from transport.Peer, d Delivery) (Item, error) {
+	d, err := validate(d)
+	if err != nil {
+		return Item{}, err
+	}
+	boot, err := s.boot()
+	if err != nil {
+		return Item{}, errs.Wrap(errs.Internal, err, "id de arranque")
+	}
+	it := Item{Type: d.Type, Title: d.Title, Body: d.Body, Project: d.Project, ReplyTo: d.ReplyTo,
+		FromID: from.ID, FromName: from.Name, FromUser: from.User, BootID: boot, ReceivedAt: s.now().UTC()}
+	if d.Type == TypeHandoff && d.Project != "" {
+		o, err := s.memory.Save(ctx, storage.NewObservation{
+			Type: "handoff", Title: "Traspaso de " + from.Name + ": " + d.Title, Content: d.Body, Project: d.Project,
+			Origin: from.Name, Person: from.User, BootID: boot, Volatile: true,
+		})
+		if err != nil {
+			return Item{}, err
+		}
+		it.MemoryID = o.ID
+	}
+	return s.store.Add(ctx, it)
+}
+
+// Handle atiende inbox.deliver.v1. Debe ir detrás del filtro de confianza.
+func (s *Service) Handle(ctx context.Context, from transport.Peer, req transport.Request) (transport.Response, error) {
+	var d Delivery
+	if err := json.Unmarshal(req.Payload, &d); err != nil {
+		return transport.Response{}, errs.Wrap(errs.Invalid, err, "entrega mal formada")
+	}
+	it, err := s.Receive(ctx, from, d)
+	if err != nil {
+		return transport.Response{}, err
+	}
+	b, _ := json.Marshal(map[string]int64{"id": it.ID})
+	return transport.Response{Payload: b}, nil
+}
+
+// List devuelve el buzón (más recientes primero).
+func (s *Service) List(ctx context.Context, unreadOnly bool) ([]Item, error) {
+	return s.store.List(ctx, unreadOnly)
+}
+
+// Read devuelve un elemento envuelto como información externa y lo marca
+// como leído. Es la ÚNICA forma de obtener el contenido para un agente.
+func (s *Service) Read(ctx context.Context, id int64) (Item, string, error) {
+	it, err := s.store.Get(ctx, id)
+	if err != nil {
+		return Item{}, "", err
+	}
+	if it.ReadAt.IsZero() {
+		it.ReadAt = s.now().UTC()
+		if err := s.store.MarkRead(ctx, id, it.ReadAt); err != nil {
+			return Item{}, "", err
+		}
+	}
+	return it, Wrap(it), nil
+}
+
+// Wrap envuelve un elemento para entregarlo a un agente.
+func Wrap(it Item) string {
+	body := it.Body
+	if it.ReplyTo != 0 {
+		body = "(responde a tu mensaje #" + itoa(it.ReplyTo) + ")\n" + body
+	}
+	return untrusted.Wrap(untrusted.Content{Kind: it.Type, Origin: it.FromName, User: it.FromUser,
+		ReceivedAt: it.ReceivedAt, Trusted: true, Body: "Asunto: " + it.Title + "\n\n" + body})
+}
+
+func itoa(n int64) string { b, _ := json.Marshal(n); return string(b) }
+
+// Pin conserva un elemento tras reiniciar: los traspasos pasan a memoria
+// permanente; los mensajes se guardan como memoria nueva.
+func (s *Service) Pin(ctx context.Context, id int64, project string) (Item, error) {
+	it, err := s.store.Get(ctx, id)
+	if err != nil {
+		return Item{}, err
+	}
+	switch {
+	case it.MemoryID != 0:
+		if err := s.memory.Pin(ctx, it.MemoryID); err != nil {
+			return Item{}, err
+		}
+	default:
+		if it.Project != "" {
+			project = it.Project
+		}
+		if project == "" {
+			return Item{}, errs.New(errs.Invalid, "falta el proyecto en el que guardar el mensaje")
+		}
+		o, err := s.memory.Save(ctx, storage.NewObservation{Type: it.Type, Title: it.Title + " (de " + it.FromName + ")",
+			Content: it.Body, Project: project, Origin: it.FromName, Person: it.FromUser})
+		if err != nil {
+			return Item{}, err
+		}
+		it.MemoryID = o.ID
+	}
+	it.Pinned = true
+	return it, s.store.SetPinned(ctx, id, it.MemoryID)
+}
+
+// Purge borra lo recibido en arranques anteriores (salvo lo fijado).
+func (s *Service) Purge(ctx context.Context, currentBoot string) (int, error) {
+	return s.store.Purge(ctx, currentBoot)
+}
+
+// Send entrega algo en el buzón de otro dispositivo.
+func Send(ctx context.Context, net transport.Transport, to string, d Delivery) (transport.Peer, int64, error) {
+	d, err := validate(d)
+	if err != nil {
+		return transport.Peer{}, 0, err
+	}
+	p, err := net.Resolve(ctx, to)
+	if err != nil {
+		return transport.Peer{}, 0, err
+	}
+	b, _ := json.Marshal(d)
+	resp, err := net.Send(ctx, p, transport.Request{Kind: KindDeliver, Payload: b})
+	if err != nil {
+		return p, 0, err
+	}
+	var r struct {
+		ID int64 `json:"id"`
+	}
+	_ = json.Unmarshal(resp.Payload, &r)
+	return p, r.ID, nil
+}
