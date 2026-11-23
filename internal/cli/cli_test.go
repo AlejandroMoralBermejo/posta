@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AlejandroMoralBermejo/posta/internal/auth"
 	"github.com/AlejandroMoralBermejo/posta/internal/cli"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs/errstest"
@@ -22,13 +23,14 @@ import (
 )
 
 type harness struct {
-	t       *testing.T
-	env     map[string]string
-	reg     *recRegistrar
-	bin     string
-	net     transport.Transport
-	svc     *fakeManager
-	svcOpts service.Options
+	password string // lo que «escribe» el humano cuando se le pide la contraseña
+	t        *testing.T
+	env      map[string]string
+	reg      *recRegistrar
+	bin      string
+	net      transport.Transport
+	svc      *fakeManager
+	svcOpts  service.Options
 }
 
 type fakeManager struct{ installed bool }
@@ -54,11 +56,19 @@ func (r *recRegistrar) Remove(_ context.Context, name string) error {
 	return nil
 }
 
+// testPassword es la contraseña de Posta de los dispositivos de prueba.
+const testPassword = "contraseña-de-prueba"
+
 func newHarness(t *testing.T) *harness {
-	return &harness{t: t, reg: &recRegistrar{}, bin: t.TempDir(), svc: &fakeManager{}, env: map[string]string{
-		"POSTA_DATA_DIR": t.TempDir(),
-		"POSTA_PROJECT":  "posta",
+	h := &harness{t: t, reg: &recRegistrar{}, bin: t.TempDir(), svc: &fakeManager{}, password: testPassword, env: map[string]string{
+		"POSTA_DATA_DIR":        t.TempDir(),
+		"POSTA_PROJECT":         "posta",
+		"POSTA_AUTH_FAIL_DELAY": "0s",
 	}}
+	if err := auth.Set(filepath.Join(h.env["POSTA_DATA_DIR"], auth.FileName), testPassword); err != nil {
+		t.Fatal(err)
+	}
+	return h
 }
 
 // run ejecuta la CLI en proceso y devuelve salida, errores y código.
@@ -76,6 +86,12 @@ func (h *harness) run(stdin string, args ...string) (string, string, int) {
 		Service: func(o service.Options) (service.Manager, error) {
 			h.svcOpts = o
 			return h.svc, nil
+		},
+		Password: func(string) (string, error) {
+			if h.password == "" {
+				return "", errs.New(errs.AuthRequired, "sin terminal")
+			}
+			return h.password, nil
 		},
 	})
 	return out.String(), errOut.String(), code
@@ -331,14 +347,18 @@ func TestPeersPairingFromCLI(t *testing.T) {
 	pc := n.Join(transport.Peer{ID: "n2", Name: "pc", User: "ana@example.com", Addr: "100.64.0.2"})
 
 	// "pc" atiende con `posta net serve`, con sus propios datos.
-	pcEnv := map[string]string{"POSTA_DATA_DIR": t.TempDir()}
+	pcEnv := map[string]string{"POSTA_DATA_DIR": t.TempDir(), "POSTA_AUTH_FAIL_DELAY": "0s"}
+	if err := auth.Set(filepath.Join(pcEnv["POSTA_DATA_DIR"], auth.FileName), testPassword); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	pcIO := func(stdin string, out, errOut *bytes.Buffer) cli.IO {
 		return cli.IO{In: strings.NewReader(stdin), Out: out, Err: errOut,
 			Getenv: func(k string) string { return pcEnv[k] }, Getwd: os.Getwd,
-			Network: func(int) transport.Transport { return pc },
-			BootID:  func() (string, error) { return "boot-pc", nil }}
+			Network:  func(int) transport.Transport { return pc },
+			BootID:   func() (string, error) { return "boot-pc", nil },
+			Password: func(string) (string, error) { return testPassword, nil }}
 	}
 	go func() {
 		var out, errOut bytes.Buffer

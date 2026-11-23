@@ -76,6 +76,9 @@ var (
 	StorageFailure  = def("storage.failure", "Fallo del almacenamiento subyacente", ExitInternal, MCPInternal)
 	// IntegrityBroken: un registro encadenado no supera la verificación.
 	IntegrityBroken = def("integrity.broken", "El registro no supera la verificación de integridad (alterado o dañado)", ExitConflict, MCPConflict)
+	// Contraseña de Posta (acciones que conceden confianza o bajan la seguridad).
+	AuthRequired = def("auth.required", "Hace falta la contraseña de Posta, escrita por el humano en una terminal", ExitDenied, MCPDenied)
+	AuthInvalid  = def("auth.invalid", "La contraseña de Posta no es correcta", ExitDenied, MCPDenied)
 
 	EventUnknown       = def("event.unknown", "El evento no existe en el catálogo", ExitInvalid, MCPInvalidParams)
 	EventHandlerFailed = def("event.handler_failed", "Un suscriptor falló al procesar un evento", ExitInternal, MCPInternal)

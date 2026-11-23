@@ -369,6 +369,47 @@ func (s *Service) GoldNames(ctx context.Context) []string {
 	return out
 }
 
+// Block pone un dispositivo en la lista negra: se rechazan sus solicitudes de
+// emparejamiento y todo lo demás, sin avisar. Vale también para dispositivos
+// que aún no se conocen (se buscan en la red).
+func (s *Service) Block(ctx context.Context, name string) (Record, error) {
+	r, err := s.find(ctx, name)
+	if err != nil {
+		if s.net == nil {
+			return Record{}, err
+		}
+		to, rerr := s.net.Resolve(ctx, name)
+		if rerr != nil {
+			return Record{}, rerr
+		}
+		r = record(to)
+	}
+	r.State, r.RemoteAccepted, r.Gold = StateBlocked, false, false
+	if r, err = s.upsert(ctx, r); err != nil {
+		return Record{}, err
+	}
+	s.publish(ctx, events.ParBloqueadoV1, r)
+	return r, nil
+}
+
+// Unblock saca de la lista negra: queda como revocado (sin confianza; podrá
+// volver a pedir emparejamiento).
+func (s *Service) Unblock(ctx context.Context, name string) (Record, error) {
+	r, err := s.find(ctx, name)
+	if err != nil {
+		return Record{}, err
+	}
+	if r.State != StateBlocked {
+		return Record{}, errs.Newf(errs.PeerNotFound, "%s no está en la lista negra", r.Name)
+	}
+	r.State = StateRevoked
+	if r, err = s.upsert(ctx, r); err != nil {
+		return Record{}, err
+	}
+	s.publish(ctx, events.ParBloqueadoV1, r)
+	return r, nil
+}
+
 // Revoke retira la confianza de inmediato.
 func (s *Service) Revoke(ctx context.Context, name string) (Record, error) {
 	r, err := s.find(ctx, name)
@@ -409,6 +450,10 @@ func (s *Service) HandlePairRequest(ctx context.Context, from transport.Peer, pa
 	cur, ok, err := s.store.Get(ctx, from.ID)
 	if err != nil {
 		return transport.Response{}, err
+	}
+	if ok && cur.State == StateBlocked {
+		s.publish(ctx, events.ParRechazadoV1, Rejected{Name: from.Name, User: from.User, Kind: KindPairRequest})
+		return transport.Response{}, errs.New(errs.PeerNotTrusted, "")
 	}
 	if ok && cur.State == StateTrusted {
 		cur.RemoteAccepted = true // el otro también confía: emparejamiento completo

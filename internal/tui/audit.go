@@ -68,6 +68,15 @@ func describe(e audit.Entry) (icon, label, subject, detail string) {
 			return "★", "Añadido a la lista dorada", str(p, "Name", "name"), str(p, "User", "user")
 		}
 		return "☆", "Quitado de la lista dorada", str(p, "Name", "name"), str(p, "User", "user")
+	case "par.bloqueado":
+		if str(p, "State", "state") == "blocked" {
+			return "⛔", "Añadido a la lista negra", str(p, "Name", "name"), str(p, "User", "user")
+		}
+		return "○", "Quitado de la lista negra", str(p, "Name", "name"), str(p, "User", "user")
+	case "auth.establecida":
+		return "🔑", "Contraseña de Posta establecida", "este dispositivo", ""
+	case "auth.fallida":
+		return "⚠", "Contraseña incorrecta", str(p, "action"), ""
 	case "par.rechazado":
 		return "⛔", "Petición rechazada (sin confianza)", str(p, "name", "Name"), str(p, "kind")
 	case "nodo.arrancado":

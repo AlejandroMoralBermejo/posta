@@ -33,7 +33,8 @@ const Version = "0.1.0"
 
 // Events son los eventos de seguridad que se auditan.
 var Events = []events.Name{
-	events.ParEmparejadoV1, events.ParRevocadoV1, events.ParRechazadoV1, events.ParDoradoV1,
+	events.ParEmparejadoV1, events.ParRevocadoV1, events.ParRechazadoV1, events.ParDoradoV1, events.ParBloqueadoV1,
+	events.AuthEstablecidaV1, events.AuthFallidaV1,
 	events.GuardianContaminadaV1, events.GuardianConfianzaV1, events.GuardianDecisionV1,
 	events.NodoArrancadoV1, events.ConfigCambiadaV1,
 }

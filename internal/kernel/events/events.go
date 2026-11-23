@@ -50,6 +50,10 @@ var (
 	ParRevocadoV1   = def("par.revocado", 1)
 	ParRechazadoV1  = def("par.rechazado", 1) // petición de un dispositivo sin confianza
 	ParDoradoV1     = def("par.dorado", 1)    // un par entra o sale de la lista dorada
+	ParBloqueadoV1  = def("par.bloqueado", 1) // un dispositivo entra o sale de la lista negra
+	// Contraseña de Posta.
+	AuthEstablecidaV1 = def("auth.establecida", 1) // se creó o cambió la contraseña
+	AuthFallidaV1     = def("auth.fallida", 1)     // contraseña incorrecta en una acción protegida
 	// Guardián de contaminación (capa 3, ADR 0023).
 	GuardianContaminadaV1 = def("guardian.contaminada", 1) // una sesión recibió contenido externo
 	GuardianConfianzaV1   = def("guardian.confianza", 1)   // el humano concedió /confiar

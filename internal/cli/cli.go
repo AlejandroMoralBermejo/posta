@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"golang.org/x/term"
 	"io"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/adapters/claudecode"
 	"github.com/AlejandroMoralBermejo/posta/adapters/opencode"
 
+	"github.com/AlejandroMoralBermejo/posta/internal/auth"
 	"github.com/AlejandroMoralBermejo/posta/internal/bootid"
 	"github.com/AlejandroMoralBermejo/posta/internal/config"
 	"github.com/AlejandroMoralBermejo/posta/internal/daemon"
@@ -68,11 +70,29 @@ type IO struct {
 	BootID func() (string, error)
 	// Service crea el gestor del servicio residente para este sistema.
 	Service func(o service.Options) (service.Manager, error)
+	// Password pide la contraseña de Posta al humano, sin eco y SOLO desde
+	// una terminal real (nunca por argumento ni por tubería).
+	Password func(prompt string) (string, error)
+}
+
+// terminalPassword lee la contraseña de la terminal sin mostrarla.
+func terminalPassword(prompt string) (string, error) {
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		return "", errs.New(errs.AuthRequired, "la contraseña de Posta solo se escribe en una terminal (o en posta tui): no por tubería ni por un agente")
+	}
+	fmt.Fprint(os.Stderr, prompt)
+	b, err := term.ReadPassword(fd)
+	fmt.Fprintln(os.Stderr)
+	if err != nil {
+		return "", errs.Wrap(errs.AuthRequired, err, "leer la contraseña")
+	}
+	return string(b), nil
 }
 
 // System devuelve el entorno real del proceso.
 func System() IO {
-	return IO{In: os.Stdin, Out: os.Stdout, Err: os.Stderr, Getenv: os.Getenv, Getwd: os.Getwd,
+	return IO{In: os.Stdin, Out: os.Stdout, Err: os.Stderr, Getenv: os.Getenv, Getwd: os.Getwd, Password: terminalPassword,
 		Executable: func() (string, error) {
 			p, err := os.Executable()
 			if err != nil {
@@ -137,9 +157,11 @@ Comandos:
   peers reject  DISPOSITIVO       rechazar una solicitud
   peers revoke  DISPOSITIVO       retirar la confianza (inmediato)
   peers gold|ungold DISPOSITIVO   poner o quitar de la lista dorada (confianza plena: no pregunta ni contamina)
+  peers block|unblock DISPOSITIVO lista negra: rechazar todo lo suyo, también pedir emparejamiento
   audit [--event E] [--since 24h] [--text T] [--limit N]   registro de seguridad
   audit verify                    comprobar que el registro no se ha alterado
   tui                             panel de control: buzón, dispositivos, auditoría, servicio, configuración y ayuda
+  auth set | status                crear o cambiar la contraseña de Posta (la piden las acciones que conceden confianza)
   config                          ver la configuración (ruta: config path)
   config get CLAVE | set CLAVE VALOR   leer o cambiar un ajuste (p. ej. seguridad.perfil estricto)
 
@@ -260,6 +282,8 @@ func run(ctx context.Context, args []string, sys IO) error {
 		return e.tui(ctx)
 	case "config":
 		return e.configCmd(ctx, rest[1:])
+	case "auth":
+		return e.authCmd(ctx, rest[1:])
 	}
 	return usageError{fmt.Sprintf("comando desconocido %q", rest[0])}
 }
@@ -718,6 +742,9 @@ func (e *env) install(ctx context.Context, verb string, args []string) error {
 	}
 	for _, n := range rep.Notes {
 		fmt.Fprintln(e.sys.Out, "·", n)
+	}
+	if path, perr := e.authPath(); err == nil && verb == "install" && perr == nil && !auth.Exists(path) {
+		fmt.Fprintln(e.sys.Out, "· crea la contraseña de Posta (la piden la lista dorada, aceptar dispositivos y los cambios de seguridad): posta auth set")
 	}
 	return err
 }
@@ -1295,13 +1322,110 @@ func (e *env) audit(ctx context.Context, args []string) error {
 // panel); si los lanza un agente, el guardián los bloquea siempre. Leer
 // (posta peers, posta config, config get) o QUITAR confianza (ungold,
 // revoke) sí se permite.
-var cliTrustCommands = regexp.MustCompile(`\bpeers\s+["']?(gold|accept)\b|\bconfig\s+["']?set\b`)
+var cliTrustCommands = regexp.MustCompile(`\bpeers\s+["']?(gold|accept|block|unblock)\b|\bconfig\s+["']?set\b|\bauth\s+["']?set\b`)
 
 // withCLITrust añade a la política de un agente los comandos de la CLI que
 // conceden confianza.
 func withCLITrust(p guard.Policy) guard.Policy {
 	p.TrustPatterns = append(append([]*regexp.Regexp{}, p.TrustPatterns...), cliTrustCommands)
 	return p
+}
+
+// ---- contraseña -----------------------------------------------------------------
+
+func (e *env) authPath() (string, error) {
+	dir, err := e.resolveDataDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, auth.FileName), nil
+}
+
+func (e *env) askPassword(prompt string) (string, error) {
+	if e.sys.Password == nil {
+		return "", errs.New(errs.AuthRequired, "este entorno no puede pedir la contraseña de Posta")
+	}
+	return e.sys.Password(prompt)
+}
+
+// requireAuth pide y comprueba la contraseña de Posta antes de una acción
+// que concede confianza o baja la seguridad. Un fallo espera 1 s (contra la
+// fuerza bruta) y queda en la auditoría.
+func (e *env) requireAuth(ctx context.Context, action string) error {
+	path, err := e.authPath()
+	if err != nil {
+		return err
+	}
+	if !auth.Exists(path) {
+		return errs.New(errs.AuthRequired, "esta acción necesita la contraseña de Posta y aún no existe: créala con «posta auth set» en tu terminal")
+	}
+	pw, err := e.askPassword("Contraseña de Posta (" + action + "): ")
+	if err != nil {
+		return err
+	}
+	if err := auth.Verify(path, pw); err != nil {
+		if code, _ := errs.CodeOf(err); code == errs.AuthInvalid {
+			bus, closeBus := e.securityBus(e.sys.Err)
+			publisher(bus)(ctx, events.AuthFallidaV1, map[string]string{"action": action})
+			closeBus()
+			delay := authFailDelay
+			if d, err := time.ParseDuration(e.sys.Getenv("POSTA_AUTH_FAIL_DELAY")); err == nil && d >= 0 {
+				delay = d // solo para los tests
+			}
+			time.Sleep(delay)
+		}
+		return err
+	}
+	return nil
+}
+
+// authFailDelay es la espera tras una contraseña incorrecta.
+var authFailDelay = time.Second
+
+func (e *env) authCmd(ctx context.Context, args []string) error {
+	path, err := e.authPath()
+	if err != nil {
+		return err
+	}
+	sub := "status"
+	if len(args) > 0 {
+		sub = args[0]
+	}
+	switch sub {
+	case "status":
+		if auth.Exists(path) {
+			fmt.Fprintln(e.sys.Out, "Contraseña de Posta: establecida (la piden la lista dorada, aceptar dispositivos, desbloquear y los cambios de seguridad).")
+		} else {
+			fmt.Fprintln(e.sys.Out, "Contraseña de Posta: sin crear. Créala con «posta auth set» en tu terminal.")
+		}
+		return nil
+	case "set":
+		if auth.Exists(path) {
+			if err := e.requireAuth(ctx, "cambiar la contraseña"); err != nil {
+				return err
+			}
+		}
+		pw, err := e.askPassword(fmt.Sprintf("Nueva contraseña de Posta (mínimo %d caracteres): ", auth.MinLength))
+		if err != nil {
+			return err
+		}
+		again, err := e.askPassword("Repítela: ")
+		if err != nil {
+			return err
+		}
+		if pw != again {
+			return errs.New(errs.Invalid, "las contraseñas no coinciden")
+		}
+		if err := auth.Set(path, pw); err != nil {
+			return err
+		}
+		bus, closeBus := e.securityBus(e.sys.Err)
+		publisher(bus)(ctx, events.AuthEstablecidaV1, map[string]string{"path": path})
+		closeBus()
+		fmt.Fprintln(e.sys.Out, "✓ Contraseña de Posta guardada (solo su hash argon2id).")
+		return nil
+	}
+	return usageError{"uso: posta auth set | posta auth status"}
 }
 
 // ---- lista dorada --------------------------------------------------------------
@@ -1479,6 +1603,11 @@ func (e *env) configCmd(ctx context.Context, args []string) error {
 		if loadErr != nil {
 			return loadErr // no se sobrescribe un archivo que no se entiende
 		}
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(pos[1])), "seguridad.") {
+			if err := e.requireAuth(ctx, "configuración: "+pos[1]); err != nil {
+				return err
+			}
+		}
 		next, err := cur.Set(pos[1], pos[2])
 		if err != nil {
 			return err
@@ -1575,9 +1704,21 @@ func (s tuiSource) Help() string { return usage }
 // su salida. Es lo que usa el panel para sus acciones: el mismo código, la
 // misma validación y la misma auditoría que en la terminal.
 func (e *env) runCaptured(ctx context.Context, args ...string) (string, error) {
+	return e.runCapturedSecret(ctx, "", args...)
+}
+
+// runCapturedSecret es runCaptured con la contraseña de Posta que el humano
+// escribió en el panel.
+func (e *env) runCapturedSecret(ctx context.Context, secret string, args ...string) (string, error) {
 	var out, errOut bytes.Buffer
 	sys := e.sys
 	sys.In, sys.Out, sys.Err = strings.NewReader(""), &out, &errOut
+	sys.Password = func(string) (string, error) {
+		if secret == "" {
+			return "", errs.New(errs.AuthRequired, "esta acción necesita la contraseña de Posta")
+		}
+		return secret, nil
+	}
 	err := run(ctx, args, sys)
 	if err == nil && errOut.Len() > 0 && out.Len() == 0 {
 		return errOut.String(), nil
@@ -1610,7 +1751,7 @@ func (e *env) tui(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = log.Close() }()
-	p := tea.NewProgram(tui.New(tuiSource{box: box, peers: peerSvc, log: log, env: e}, e.runCaptured, kernel.Version),
+	p := tea.NewProgram(tui.New(tuiSource{box: box, peers: peerSvc, log: log, env: e}, e.runCapturedSecret, kernel.Version),
 		tea.WithContext(ctx), tea.WithInput(e.sys.In), tea.WithOutput(e.sys.Out))
 	if _, err := p.Run(); err != nil && !errors.Is(err, tea.ErrProgramKilled) {
 		return errs.Wrap(errs.Internal, err, "panel de terminal")
@@ -1803,6 +1944,7 @@ func (e *env) openPeers(tr transport.Transport) (*peers.Service, func(), error) 
 }
 
 var stateLabel = map[string]string{
+	peers.StateBlocked: "⛔ lista negra",
 	peers.StateTrusted: "de confianza",
 	peers.StatePending: "pendiente de aceptar aquí",
 	peers.StateRevoked: "revocado",
@@ -1880,6 +2022,11 @@ func (e *env) peers(ctx context.Context, args []string) error {
 		if err := need(); err != nil {
 			return err
 		}
+		if sub == "gold" {
+			if err := e.requireAuth(ctx, "lista dorada: "+pos[0]); err != nil {
+				return err
+			}
+		}
 		r, err := svc.SetGold(ctx, pos[0], sub == "gold")
 		if err != nil {
 			return err
@@ -1906,8 +2053,34 @@ func (e *env) peers(ctx context.Context, args []string) error {
 			}
 			fmt.Fprintf(w, "Solicitud enviada a %s (%s).\nAhora, en %s: posta peers accept %s\n", r.Name, r.User, r.Name, e.selfName(ctx, tr))
 		})
+	case "block", "unblock":
+		if err := need(); err != nil {
+			return err
+		}
+		var r peers.Record
+		if sub == "block" {
+			r, err = svc.Block(ctx, pos[0])
+		} else {
+			if err := e.requireAuth(ctx, "desbloquear: "+pos[0]); err != nil {
+				return err
+			}
+			r, err = svc.Unblock(ctx, pos[0])
+		}
+		if err != nil {
+			return err
+		}
+		return e.emit(*f.json, r, func(w io.Writer) {
+			if r.State == peers.StateBlocked {
+				fmt.Fprintf(w, "⛔ %s está en la lista negra: se rechaza todo lo suyo, sin avisar.\n", r.Name)
+				return
+			}
+			fmt.Fprintf(w, "%s ya no está en la lista negra (sin confianza: tendría que volver a emparejarse).\n", r.Name)
+		})
 	case "accept":
 		if err := need(); err != nil {
+			return err
+		}
+		if err := e.requireAuth(ctx, "aceptar: "+pos[0]); err != nil {
 			return err
 		}
 		r, notified, err := svc.Accept(ctx, pos[0])
@@ -2068,7 +2241,13 @@ func (e *env) service(ctx context.Context, args []string) error {
 
 // selfPing comprueba que el servicio de este dispositivo responde por la red.
 func (e *env) selfPing(ctx context.Context, port int) (bool, string) {
+	if e.sys.Network == nil {
+		return false, "sin red en este entorno"
+	}
 	tr := e.sys.Network(port)
+	if tr == nil {
+		return false, "sin red en este entorno"
+	}
 	self, err := tr.Self(ctx)
 	if err != nil {
 		return false, "sin red: " + err.Error()

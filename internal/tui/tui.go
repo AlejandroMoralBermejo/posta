@@ -36,8 +36,10 @@ type Source interface {
 	Help() string                      // ayuda de la CLI
 }
 
-// Runner ejecuta un comando de la CLI y devuelve su salida.
-type Runner func(ctx context.Context, args ...string) (string, error)
+// Runner ejecuta un comando de la CLI y devuelve su salida. secret es la
+// contraseña de Posta que el humano escribió en el panel ("" si la acción no
+// la necesita).
+type Runner func(ctx context.Context, secret string, args ...string) (string, error)
 
 // Pestañas.
 const (
@@ -109,12 +111,15 @@ var serviceActions = []serviceAction{
 type confirmState struct {
 	prompt, label string
 	args          []string
+	secret        bool // tras confirmar, pide la contraseña de Posta
 }
 
 // inputState es un texto que se está escribiendo.
 type inputState struct {
 	prompt, label, value string
 	build                func(string) []string
+	masked               bool     // contraseña: no se muestra
+	secretArgs           []string // con masked: el comando que la necesita
 }
 
 // Model es el estado del panel.
@@ -295,6 +300,11 @@ func (m *Model) clamp() {
 
 // exec lanza un comando de la CLI en segundo plano.
 func (m Model) exec(label string, args []string) (Model, tea.Cmd) {
+	return m.execSecret(label, args, "")
+}
+
+// execSecret lanza un comando que necesita la contraseña de Posta.
+func (m Model) execSecret(label string, args []string, secret string) (Model, tea.Cmd) {
 	m.Running, m.Status, m.StatusErr = true, label+"…", false
 	run := m.run
 	return m, func() tea.Msg {
@@ -303,9 +313,15 @@ func (m Model) exec(label string, args []string) (Model, tea.Cmd) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		out, err := run(ctx, args...)
+		out, err := run(ctx, secret, args...)
 		return actionMsg{label: label, out: out, err: err}
 	}
+}
+
+// askSecret pide confirmación y, después, la contraseña de Posta.
+func (m Model) askSecret(prompt, label string, args []string) (tea.Model, tea.Cmd) {
+	m.Confirm = &confirmState{prompt: prompt + " (pedirá la contraseña de Posta)", label: label, args: args, secret: true}
+	return m, nil
 }
 
 // ask pide confirmación (si hace falta) y ejecuta.
@@ -322,6 +338,10 @@ func (m Model) confirmKey(k string) (tea.Model, tea.Cmd) {
 	switch k {
 	case "s", "S", "y", "Y", "enter":
 		m.Confirm = nil
+		if c.secret {
+			m.Input = &inputState{prompt: "Contraseña de Posta:", label: c.label, masked: true, secretArgs: c.args}
+			return m, nil
+		}
 		return m.exec(c.label, c.args)
 	case "n", "N", "esc", "q":
 		m.Confirm = nil
@@ -339,6 +359,13 @@ func (m Model) inputKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "enter":
 		m.Input = nil
+		if in.masked {
+			if in.value == "" {
+				m.Status, m.StatusErr = "Cancelado (sin contraseña).", false
+				return m, nil
+			}
+			return m.execSecret(in.label, in.secretArgs, in.value)
+		}
 		v := strings.TrimSpace(in.value)
 		if v == "" {
 			m.Status, m.StatusErr = "Cancelado (vacío).", false
@@ -351,7 +378,11 @@ func (m Model) inputKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	default:
 		if msg.Text != "" && len([]rune(in.value)) < 2000 {
-			in.value += Clean(strings.ReplaceAll(msg.Text, "\n", " "))
+			if in.masked {
+				in.value += msg.Text // la contraseña se guarda tal cual (no se muestra)
+			} else {
+				in.value += Clean(strings.ReplaceAll(msg.Text, "\n", " "))
+			}
 		}
 	}
 	m.Input = &in
@@ -473,7 +504,12 @@ func (m Model) peerKey(k string) (tea.Model, tea.Cmd) {
 	name := Clean(p.Name)
 	switch k {
 	case "a":
-		return m.ask("¿Aceptar a «"+name+"» ("+Clean(p.User)+")? Podrá enviarte mensajes y pedirte contexto.", "Aceptar "+name, []string{"peers", "accept", p.Name})
+		return m.askSecret("¿Aceptar a «"+name+"» ("+Clean(p.User)+")? Podrá enviarte mensajes y pedirte contexto.", "Aceptar "+name, []string{"peers", "accept", p.Name})
+	case "b":
+		if p.State == peers.StateBlocked {
+			return m.askSecret("¿Sacar a «"+name+"» de la lista negra? Podrá volver a pedir emparejamiento.", "Desbloquear "+name, []string{"peers", "unblock", p.Name})
+		}
+		return m.ask("¿Poner a «"+name+"» en la lista negra? Se rechazará todo lo suyo, sin avisar.", "Bloquear "+name, []string{"peers", "block", p.Name})
 	case "x":
 		return m.ask("¿Rechazar la solicitud de «"+name+"»?", "Rechazar "+name, []string{"peers", "reject", p.Name})
 	case "v":
@@ -484,7 +520,7 @@ func (m Model) peerKey(k string) (tea.Model, tea.Cmd) {
 		if p.Gold {
 			return m.ask("¿Quitar a «"+name+"» de la lista dorada? Volverá a preguntarte antes de actuar sobre lo que envíe.", "Quitar "+name+" de la lista dorada", []string{"peers", "ungold", p.Name})
 		}
-		return m.ask("¿Poner a «"+name+"» en la lista dorada? Sus agentes podrán pedir cosas sin que el tuyo te pregunte (salvo lo sensible). Úsalo solo con TUS dispositivos.", "Lista dorada: "+name, []string{"peers", "gold", p.Name})
+		return m.askSecret("¿Poner a «"+name+"» en la lista dorada? Sus agentes podrán pedir cosas sin que el tuyo te pregunte (salvo lo sensible). Úsalo solo con TUS dispositivos.", "Lista dorada: "+name, []string{"peers", "gold", p.Name})
 	}
 	return m, nil
 }
@@ -522,16 +558,20 @@ func (m Model) configKey(k string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	e := m.config[m.Cursor[TabConfig]]
+	ask := m.ask
+	if strings.HasPrefix(e.Key, "seguridad.") {
+		ask = m.askSecret // los cambios de seguridad piden la contraseña de Posta
+	}
 	switch {
 	case e.Key == "seguridad.perfil":
 		next := nextProfile(e.Value)
-		return m.ask("¿Cambiar el perfil de seguridad a «"+next+"»? Ajusta todos los interruptores.", "Perfil "+next, []string{"config", "set", e.Key, next})
+		return ask("¿Cambiar el perfil de seguridad a «"+next+"»? Ajusta todos los interruptores.", "Perfil "+next, []string{"config", "set", e.Key, next})
 	case e.Value == "true" || e.Value == "false":
 		next := "false"
 		if e.Value == "false" {
 			next = "true"
 		}
-		return m.ask("¿Cambiar "+e.Key+" a "+yesNo(next)+"?", e.Key+" → "+yesNo(next), []string{"config", "set", e.Key, next})
+		return ask("¿Cambiar "+e.Key+" a "+yesNo(next)+"?", e.Key+" → "+yesNo(next), []string{"config", "set", e.Key, next})
 	default:
 		key := e.Key
 		m.Input = &inputState{prompt: key + " (ahora: " + e.Value + "):", label: "Cambiar " + key, value: e.Value,

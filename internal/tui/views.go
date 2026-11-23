@@ -80,7 +80,11 @@ func (m Model) Render() string {
 
 	switch {
 	case m.Input != nil:
-		b.WriteString("\n" + t.card.BorderForeground(t.accent).Render(t.heading.Render(Clean(m.Input.prompt))+"\n"+Clean(m.Input.value)+"█") + "\n")
+		shown := Clean(m.Input.value)
+		if m.Input.masked {
+			shown = strings.Repeat("•", len([]rune(m.Input.value)))
+		}
+		b.WriteString("\n" + t.card.BorderForeground(t.accent).Render(t.heading.Render(Clean(m.Input.prompt))+"\n"+shown+"█") + "\n")
 	case m.Confirm != nil:
 		b.WriteString("\n" + t.card.BorderForeground(t.warn).Render(t.warnText.Render(m.Confirm.prompt)+"   "+t.keyName.Render("s")+t.dim.Render(" sí · ")+t.keyName.Render("n")+t.dim.Render(" no")) + "\n")
 	case m.Status != "":
@@ -144,7 +148,7 @@ func (m Model) help() string {
 	case TabInbox:
 		return hint("↵", "leer", "l", "leído", "f", "fijar", "e", "responder", "d", "borrar") + " · " + common
 	case TabPeers:
-		return hint("a", "aceptar", "x", "rechazar", "v", "revocar", "g", "lista dorada", "p", "ping", "n", "emparejar") + " · " + common
+		return hint("a", "aceptar", "x", "rechazar", "v", "revocar", "g", "dorada", "b", "negra", "p", "ping", "n", "emparejar") + " · " + common
 	case TabAudit:
 		if m.AuditLevel > AuditGroups {
 			return hint("↵", "detalle", "↑↓", "mover", "esc", "volver") + " · " + common
@@ -278,6 +282,8 @@ func (m Model) peerList(h int) string {
 			state = t.warnText.Render("● pendiente de aceptar aquí")
 		case peers.StateRevoked:
 			state = t.errText.Render("● revocado")
+		case peers.StateBlocked:
+			state = t.errText.Render("⛔ lista negra")
 		default:
 			state = p.State
 		}

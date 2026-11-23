@@ -18,6 +18,7 @@ const (
 	StateTrusted = "trusted" // de confianza
 	StatePending = "pending" // pidió emparejarse; falta aceptarlo aquí
 	StateRevoked = "revoked" // se le retiró la confianza
+	StateBlocked = "blocked" // lista negra: se rechaza todo lo suyo, también pedir emparejamiento
 )
 
 // Record es un dispositivo conocido por el emparejamiento.
