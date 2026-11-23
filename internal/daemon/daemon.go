@@ -107,7 +107,9 @@ func (c Config) route(self transport.Peer) transport.Handler {
 	return func(ctx context.Context, from transport.Peer, req transport.Request) (transport.Response, error) {
 		switch req.Kind {
 		case PingKind:
-			c.logf("ping de %s (%s)", from.Name, from.User)
+			if from.ID != self.ID { // los pings a uno mismo (estado del servicio) no se registran
+				c.logf("ping de %s (%s)", from.Name, from.User)
+			}
 			b, _ := json.Marshal(PingReply{Name: self.Name, User: self.User, OS: runtime.GOOS, Posta: c.Version,
 				BootID: c.BootID, SeenAs: from.Name, SeenBy: from.User})
 			return transport.Response{Payload: b}, nil
