@@ -12,10 +12,12 @@ import (
 
 	"github.com/AlejandroMoralBermejo/posta/internal/cli"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs/errstest"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport/transportfake"
 	"github.com/AlejandroMoralBermejo/posta/internal/mcpserver"
 	"github.com/AlejandroMoralBermejo/posta/internal/service"
+	"github.com/AlejandroMoralBermejo/posta/plugins/inbox"
 )
 
 type harness struct {
@@ -439,5 +441,63 @@ func TestServiceInstallAndStatusFromCLI(t *testing.T) {
 	}
 	if out, _, code := h.run("", "service", "uninstall"); code != 0 || h.svc.installed || !strings.Contains(out, "desinstalar") {
 		t.Fatalf("uninstall: %d %q", code, out)
+	}
+}
+
+func TestInboxDeliveryFromCLI(t *testing.T) {
+	n := transportfake.NewNetwork()
+	me := n.Join(transport.Peer{ID: "n1", Name: "portatil", User: "ana@example.com", Addr: "100.64.0.1"})
+	pc := n.Join(transport.Peer{ID: "n2", Name: "pc", User: "ana@example.com", Addr: "100.64.0.2"})
+	h := newHarness(t)
+	h.net = me
+
+	// Servicio residente del portátil.
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		var o, e bytes.Buffer
+		cli.Run(ctx, []string{"daemon"}, cli.IO{In: strings.NewReader(""), Out: &o, Err: &e,
+			Getenv: func(k string) string { return h.env[k] }, Getwd: os.Getwd,
+			Network: func(int) transport.Transport { return me },
+			BootID:  func() (string, error) { return "boot-test", nil }})
+		close(done)
+	}()
+	defer func() { cancel(); <-done }()
+	waitServing(t, n, "n1", done)
+
+	// pc aún no está emparejado: no puede entregar.
+	_, _, err := inbox.Send(context.Background(), pc, "portatil", inbox.Delivery{Type: inbox.TypeMessage, Body: "hola"})
+	errstest.AssertCode(t, err, errs.PeerNotTrusted)
+
+	// Emparejar (pc pide, el portátil acepta) y entregar un traspaso.
+	self, _ := pc.Resolve(context.Background(), "portatil")
+	if _, err := pc.Send(context.Background(), self, transport.Request{Kind: "peers.pair_request.v1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, code := h.run("", "peers", "accept", "pc"); code != 0 {
+		t.Fatal("accept falló")
+	}
+	if _, _, err := inbox.Send(context.Background(), pc, "portatil", inbox.Delivery{Type: inbox.TypeHandoff, Title: "Compilar", Body: "estado: falla el test X", Project: "posta"}); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, code := h.run("", "inbox")
+	if code != 0 || !strings.Contains(out, "traspaso") || !strings.Contains(out, "de pc") || !strings.Contains(out, "•") {
+		t.Fatalf("inbox: %d %q", code, out)
+	}
+	out, _, _ = h.run("", "inbox", "read", "1")
+	if !strings.Contains(out, "<posta-externo") || !strings.Contains(out, "falla el test X") {
+		t.Fatalf("inbox read: %q", out)
+	}
+	var found mcpserver.SearchOut
+	h.json(&found, "mem", "search", "falla")
+	if len(found.Results) != 1 || found.Results[0].Origin != "pc" {
+		t.Fatalf("el traspaso no se encuentra en la memoria: %+v", found)
+	}
+	if out, _, code := h.run("", "inbox", "pin", "1"); code != 0 || !strings.Contains(out, "fijado") {
+		t.Fatalf("inbox pin: %d %q", code, out)
+	}
+	if _, _, code := h.run("", "inbox", "read", "99"); code != errs.ExitNotFound {
+		t.Fatalf("read inexistente: código %d", code)
 	}
 }

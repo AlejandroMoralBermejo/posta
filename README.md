@@ -39,6 +39,11 @@ posta peers pending                     # (en pc) ver quién lo pide
 posta peers accept alejandro-portatil   # (en pc) aceptar
 posta peers                             # ver dispositivos y su estado
 posta peers revoke pc                   # retirar la confianza
+
+# Buzón (lo que te envían otros dispositivos)
+posta inbox                             # ver lo recibido (• sin leer)
+posta inbox read 3                      # leer un elemento
+posta inbox pin 3                       # conservarlo tras reiniciar
 ```
 
 Instalación y prueba de red paso a paso: [docs/instalacion.md](docs/instalacion.md).
@@ -52,7 +57,6 @@ Dentro de Claude Code no hace falta ningún comando: el agente guarda y busca so
 posta send pc                           # enviar el parte de relevo a pc
 posta ask pc                            # pedir a pc su último contexto
 posta msg pc "¿compila la rama X?"      # mensaje al agente de pc
-posta inbox                             # ver lo recibido
 posta inbox wait                        # quedarse escuchando hasta que llegue algo
 ```
 

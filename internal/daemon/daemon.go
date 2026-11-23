@@ -16,6 +16,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/events"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/storage"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport"
+	"github.com/AlejandroMoralBermejo/posta/plugins/inbox"
 	"github.com/AlejandroMoralBermejo/posta/plugins/peers"
 )
 
@@ -45,6 +46,7 @@ type Config struct {
 	Bus     *events.Bus
 	Net     transport.Transport
 	Peers   *peers.Service
+	Inbox   *inbox.Service // opcional
 	BootID  string
 	Version string
 	Log     io.Writer
@@ -69,6 +71,13 @@ func Run(ctx context.Context, c Config) error {
 	if err != nil {
 		return err
 	}
+	if c.Inbox != nil {
+		n, err := c.Inbox.Purge(ctx, c.BootID)
+		if err != nil {
+			return err
+		}
+		purged += n
+	}
 	c.logf("arranque %s: %d elementos recibidos en arranques anteriores purgados", c.BootID, purged)
 	_ = c.Bus.Publish(ctx, events.Event{Name: events.NodoArrancadoV1, At: c.Now().UTC(), Origin: storage.OriginLocal,
 		Payload: Started{BootID: c.BootID, Purged: purged}})
@@ -85,13 +94,18 @@ func Run(ctx context.Context, c Config) error {
 // route atiende las peticiones que ya pasaron el filtro de confianza.
 // Los tipos de M5 (traspasos, buzón, mensajes) se añadirán aquí.
 func (c Config) route(self transport.Peer) transport.Handler {
-	return func(_ context.Context, from transport.Peer, req transport.Request) (transport.Response, error) {
+	return func(ctx context.Context, from transport.Peer, req transport.Request) (transport.Response, error) {
 		switch req.Kind {
 		case PingKind:
 			c.logf("ping de %s (%s)", from.Name, from.User)
 			b, _ := json.Marshal(PingReply{Name: self.Name, User: self.User, OS: runtime.GOOS, Posta: c.Version,
 				BootID: c.BootID, SeenAs: from.Name, SeenBy: from.User})
 			return transport.Response{Payload: b}, nil
+		case inbox.KindDeliver:
+			if c.Inbox != nil {
+				c.logf("entrega en el buzón de %s (%s)", from.Name, from.User)
+				return c.Inbox.Handle(ctx, from, req)
+			}
 		}
 		return transport.Response{}, errs.New(errs.TransportUnknownKind, req.Kind)
 	}
