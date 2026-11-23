@@ -281,7 +281,11 @@ func (m Model) peerList(h int) string {
 		default:
 			state = p.State
 		}
-		return fmt.Sprintf("%-20s %-15s %-26s %s", oneLine(p.Name, 20), p.Addr, oneLine(p.User, 26), state)
+		name := p.Name
+		if p.Alias != "" {
+			name += " (" + p.Alias + ")"
+		}
+		return fmt.Sprintf("%-26s %-15s %-24s %s", oneLine(name, 26), p.Addr, oneLine(p.User, 24), state)
 	})
 }
 

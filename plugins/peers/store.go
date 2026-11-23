@@ -28,7 +28,8 @@ type Record struct {
 	User           string
 	Addr           string
 	State          string
-	RemoteAccepted bool // el otro dispositivo confirmó que también confía en este
+	RemoteAccepted bool   // el otro dispositivo confirmó que también confía en este
+	Alias          string // nombre corto que el otro eligió (issue #76); nunca sustituye a Name
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
@@ -62,15 +63,22 @@ func OpenSQLite(path string) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, errs.Wrap(errs.StorageFailure, err, "esquema de pares")
 	}
+	var hasAlias int
+	if err := db.QueryRow("SELECT COUNT(*) FROM pragma_table_info('peers') WHERE name = 'alias'").Scan(&hasAlias); err == nil && hasAlias == 0 {
+		if _, err := db.Exec("ALTER TABLE peers ADD COLUMN alias TEXT NOT NULL DEFAULT ''"); err != nil {
+			_ = db.Close()
+			return nil, errs.Wrap(errs.StorageFailure, err, "migrar pares (alias)")
+		}
+	}
 	return &SQLiteStore{db: db}, nil
 }
 
-const cols = "id, name, dns_name, user, addr, state, remote_accepted, created_at, updated_at"
+const cols = "id, name, dns_name, user, addr, state, remote_accepted, created_at, updated_at, alias"
 
 func scan(row interface{ Scan(...any) error }) (Record, error) {
 	var r Record
 	var created, updated int64
-	err := row.Scan(&r.ID, &r.Name, &r.DNSName, &r.User, &r.Addr, &r.State, &r.RemoteAccepted, &created, &updated)
+	err := row.Scan(&r.ID, &r.Name, &r.DNSName, &r.User, &r.Addr, &r.State, &r.RemoteAccepted, &created, &updated, &r.Alias)
 	r.CreatedAt, r.UpdatedAt = time.Unix(0, created).UTC(), time.Unix(0, updated).UTC()
 	return r, err
 }
@@ -87,10 +95,10 @@ func (s *SQLiteStore) Get(ctx context.Context, id string) (Record, bool, error) 
 }
 
 func (s *SQLiteStore) Put(ctx context.Context, r Record) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO peers (`+cols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO peers (`+cols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, dns_name=excluded.dns_name, user=excluded.user, addr=excluded.addr,
-		state=excluded.state, remote_accepted=excluded.remote_accepted, updated_at=excluded.updated_at`,
-		r.ID, r.Name, r.DNSName, r.User, r.Addr, r.State, r.RemoteAccepted, r.CreatedAt.UnixNano(), r.UpdatedAt.UnixNano())
+		state=excluded.state, remote_accepted=excluded.remote_accepted, updated_at=excluded.updated_at, alias=excluded.alias`,
+		r.ID, r.Name, r.DNSName, r.User, r.Addr, r.State, r.RemoteAccepted, r.CreatedAt.UnixNano(), r.UpdatedAt.UnixNano(), r.Alias)
 	if err != nil {
 		return errs.Wrap(errs.StorageFailure, err, "guardar par")
 	}

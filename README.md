@@ -98,6 +98,7 @@ posta audit verify               # comprobar que nadie ha alterado el registro
 posta config                                   # ver todos los ajustes
 posta config set seguridad.perfil estricto     # estricto · equilibrado · relajado
 posta config set seguridad.permitir_confiar no # o cada interruptor por separado
+posta config set identidad.alias portatil      # el nombre corto con el que te ven tus dispositivos
 ```
 
 El agente no puede cambiarla (la protege el guardián) y cada cambio queda en la auditoría.

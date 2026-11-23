@@ -32,6 +32,7 @@ Cada decisión de diseño relevante tiene un ADR. Un ADR **nunca se borra**: si 
 | [0024](0024-auditoria.md) | Auditoría encadenada | accepted |
 | [0025](0025-panel-de-terminal.md) | Panel de terminal (TUI): centro de control | accepted |
 | [0026](0026-configuracion.md) | Configuración e interruptores de seguridad | accepted |
+| [0027](0027-alias-de-dispositivo.md) | Alias de dispositivo | accepted |
 
 ## Plantilla
 

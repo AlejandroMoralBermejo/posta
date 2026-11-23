@@ -290,9 +290,9 @@ func TestNetStatusAndPingFromCLI(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		var out, errOut bytes.Buffer
+		var log lockedBuffer // la red simulada ejecuta los handlers en el goroutine de quien envía
 		dataDir := t.TempDir()
-		cli.Run(ctx, []string{"net", "serve"}, cli.IO{In: strings.NewReader(""), Out: &out, Err: &errOut,
+		cli.Run(ctx, []string{"net", "serve"}, cli.IO{In: strings.NewReader(""), Out: &log, Err: &log,
 			Getenv: func(k string) string {
 				if k == "POSTA_DATA_DIR" {
 					return dataDir
@@ -427,8 +427,8 @@ func TestServiceInstallAndStatusFromCLI(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		var o, e bytes.Buffer
-		cli.Run(ctx, []string{"daemon"}, cli.IO{In: strings.NewReader(""), Out: &o, Err: &e,
+		var log lockedBuffer // la red simulada ejecuta los handlers en el goroutine de quien envía
+		cli.Run(ctx, []string{"daemon"}, cli.IO{In: strings.NewReader(""), Out: &log, Err: &log,
 			Getenv: func(k string) string { return h.env[k] }, Getwd: os.Getwd,
 			Network: func(int) transport.Transport { return me },
 			BootID:  func() (string, error) { return "boot-x", nil }})
@@ -456,8 +456,8 @@ func TestInboxDeliveryFromCLI(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		var o, e bytes.Buffer
-		cli.Run(ctx, []string{"daemon"}, cli.IO{In: strings.NewReader(""), Out: &o, Err: &e,
+		var log lockedBuffer // la red simulada ejecuta los handlers en el goroutine de quien envía
+		cli.Run(ctx, []string{"daemon"}, cli.IO{In: strings.NewReader(""), Out: &log, Err: &log,
 			Getenv: func(k string) string { return h.env[k] }, Getwd: os.Getwd,
 			Network: func(int) transport.Transport { return me },
 			BootID:  func() (string, error) { return "boot-test", nil }})
@@ -517,8 +517,8 @@ func startDevice(t *testing.T, n *transportfake.Network, p transport.Peer) devic
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		var o, e bytes.Buffer
-		cli.Run(ctx, []string{"daemon"}, cli.IO{In: strings.NewReader(""), Out: &o, Err: &e,
+		var log lockedBuffer // la red simulada ejecuta los handlers en el goroutine de quien envía
+		cli.Run(ctx, []string{"daemon"}, cli.IO{In: strings.NewReader(""), Out: &log, Err: &log,
 			Getenv: func(k string) string { return h.env[k] }, Getwd: os.Getwd,
 			Network: func(int) transport.Transport { return node },
 			BootID:  func() (string, error) { return "boot-" + p.Name, nil }})
