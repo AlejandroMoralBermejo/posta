@@ -1,8 +1,10 @@
-# Documento de diseño
+# Documento de diseño — Posta
+
+**Sistema Distribuido de Custodia, Transmisión y Coordinación del Conocimiento Contextual entre Agentes Cognitivos — Posta**
 
 > **Estado:** borrador v1 — 2026-11-23
 > **Fuente de verdad** del diseño. Todo cambio de diseño se refleja aquí y en un ADR (`docs/adr/`).
-> **Nombre del proyecto:** pendiente (issue #5). "Engram" es marca registrada y no puede usarse.
+> **Nombre:** Posta ([ADR 0014](adr/0014-nombre-posta.md)). Comando: `posta`.
 
 ---
 
@@ -182,7 +184,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    CMD["cmd/nombre"] --> ADP["adapters/*"]
+    CMD["cmd/posta"] --> ADP["adapters/*"]
     CMD --> PLG["plugins/*"]
     CMD --> KER["internal/kernel"]
     ADP --> PORTS["internal/kernel/ports"]
@@ -397,7 +399,7 @@ sequenceDiagram
 ## 8. Estructura del repositorio (planificada)
 
 ```
-cmd/<nombre>/              → ejecutable único: servicio, CLI y servidor MCP
+cmd/posta/                 → ejecutable único: servicio, CLI y servidor MCP
 internal/kernel/           → núcleo: memoria, eventos, registro, permisos, guardián
 internal/kernel/ports/     → contratos: storage, transport, agent
 plugins/handoff/           → traspasos
@@ -425,7 +427,7 @@ docs/adr/                  → decisiones con su porqué
 
 | Milestone | Issues | Resultado |
 |---|---|---|
-| M0 — Diseño y cimientos | #1–#5 | Diseño, ADRs, estructura, CI con fronteras, nombre |
+| M0 — Diseño y cimientos | #1–#5, #37 | Diseño, ADRs, estructura, CI con fronteras, nombre, presentación |
 | M1 — Núcleo | #6–#9 | Memoria, eventos, registro de plugins, catálogo de errores |
 | M2 — Memoria local con Claude Code | #10–#11 | Memoria ligera usable en una máquina |
 | M3 — Red y servicio | #12–#14 | Los dispositivos se ven y confían entre sí |
@@ -440,7 +442,7 @@ docs/adr/                  → decisiones con su porqué
 
 | # | Pregunta | Dónde se resuelve |
 |---|---|---|
-| Q1 | Nombre del proyecto | #5 |
+| Q1 | ~~Nombre del proyecto~~ — resuelto: Posta | ADR 0014 |
 | Q2 | `WhoIs` de la LocalAPI de Tailscale en Windows y macOS | #12 |
 | Q3 | Librería MCP de Go | #10 |
 | Q4 | Formato exacto del paquete de traspaso y de los mensajes en la red | #19, #21 |

@@ -1,5 +1,5 @@
-# Nombre provisional del binario hasta resolver #5.
-BIN      ?= app
+# Nombre del binario (ADR 0014).
+BIN      ?= posta
 PKG      := ./cmd/$(BIN)
 DIST     := dist
 PLATFORMS := linux/amd64 linux/arm64 windows/amd64 windows/arm64 darwin/amd64 darwin/arm64

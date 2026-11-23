@@ -1,8 +1,10 @@
-# Engram-mejorado (nombre provisional)
+# Posta
+
+**Sistema Distribuido de Custodia, Transmisión y Coordinación del Conocimiento Contextual entre Agentes Cognitivos — Posta**
 
 Memoria persistente para agentes de programación que permite **pasar contexto entre dispositivos** (Linux, Windows, macOS) y **coordinar agentes que trabajan a la vez**, sobre Tailscale.
 
-> El nombre definitivo se decide en #5. "Engram" es marca registrada de su autor; este proyecto es una implementación propia, no un fork.
+> Implementación propia inspirada en [Engram](https://github.com/Gentleman-Programming/engram) (MIT), no un fork. "Engram" es marca registrada de su autor.
 
 ## Documentación
 
@@ -22,12 +24,12 @@ Requisitos: Go 1.26+. Todo se compila con `CGO_ENABLED=0` (sin dependencias de C
 | `make tidy` | Ordena `go.mod` |
 | `make cross` | Compila para linux, windows y darwin (amd64 y arm64) |
 
-En Windows sin `make`, los equivalentes son `go build ./cmd/app`, `go test ./...` y `go vet ./...`.
+En Windows sin `make`, los equivalentes son `go build ./cmd/posta`, `go test ./...` y `go vet ./...`.
 
 ## Estructura
 
 ```
-cmd/app/                 → ejecutable único (nombre provisional)
+cmd/posta/               → ejecutable único: servicio, CLI y MCP
 internal/kernel/         → núcleo
 internal/kernel/ports/   → contratos: storage, transport, agent
 plugins/                 → handoff, inbox, peers, tailscale, audit
