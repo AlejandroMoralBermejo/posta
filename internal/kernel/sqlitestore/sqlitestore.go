@@ -81,6 +81,11 @@ CREATE TRIGGER observations_au AFTER UPDATE OF title, content ON observations BE
   INSERT INTO observations_fts(rowid, title, content) VALUES (new.id, new.title, new.content);
 END;
 `,
+	// v2: clave de importación (idempotencia al migrar desde otros sistemas).
+	`
+ALTER TABLE observations ADD COLUMN import_key TEXT;
+CREATE UNIQUE INDEX idx_observations_import_key ON observations(import_key) WHERE import_key IS NOT NULL;
+`,
 }
 
 // SchemaVersion es la versión de esquema que deja Open.
@@ -98,7 +103,10 @@ type Store struct {
 	now func() time.Time
 }
 
-var _ storage.Storage = (*Store)(nil)
+var (
+	_ storage.Storage  = (*Store)(nil)
+	_ storage.Importer = (*Store)(nil)
+)
 
 // Open abre (o crea) la base de datos en path y aplica las migraciones pendientes.
 func Open(path string, opts ...Option) (*Store, error) {
@@ -446,6 +454,79 @@ func (s *Store) PurgeVolatile(ctx context.Context, currentBoot string) (int, err
 		return err
 	})
 	return int(purged), failure(err, "purgar volátiles")
+}
+
+// ---- Importación ----------------------------------------------------------
+
+func nanosOrNull(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t.UTC().UnixNano()
+}
+
+// ImportSession inserta una sesión con sus fechas originales si no existe.
+func (s *Store) ImportSession(ctx context.Context, in storage.Session) (bool, error) {
+	if in.ID == "" || in.StartedAt.IsZero() {
+		return false, errs.New(errs.StorageInvalid, "sesión importada sin id o sin fecha de inicio")
+	}
+	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO sessions (id, project, agent, started_at, ended_at, summary)
+		VALUES (?, ?, ?, ?, ?, ?)`, in.ID, in.Project, in.Agent, in.StartedAt.UTC().UnixNano(), nanosOrNull(in.EndedAt), in.Summary)
+	if err != nil {
+		return false, failure(err, "importar sesión")
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ImportObservation inserta una memoria con su historia si su clave no existe.
+func (s *Store) ImportObservation(ctx context.Context, in storage.ImportedObservation) (bool, error) {
+	o := in.Observation
+	if in.Key == "" || o.Title == "" || o.Content == "" || o.Project == "" || o.CreatedAt.IsZero() || o.UpdatedAt.IsZero() {
+		return false, errs.Newf(errs.StorageInvalid, "memoria importada incompleta (clave %q)", in.Key)
+	}
+	if o.Scope != storage.ScopeProject && o.Scope != storage.ScopePersonal {
+		return false, errs.Newf(errs.StorageInvalid, "ámbito %q no válido", o.Scope)
+	}
+	if o.Origin == "" {
+		o.Origin = storage.OriginLocal
+	}
+	if o.Revision < 1 {
+		o.Revision = 1
+	}
+	inserted := false
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM observations WHERE import_key = ?", in.Key).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return nil
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO observations
+			(session_id, type, title, content, project, scope, topic_key, origin, person, boot_id, volatile, pinned,
+			 revision, created_at, updated_at, deleted_at, import_key)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			nullable(o.SessionID), o.Type, o.Title, o.Content, o.Project, o.Scope, o.TopicKey, o.Origin, o.Person,
+			o.BootID, o.Volatile, o.Pinned, o.Revision, o.CreatedAt.UTC().UnixNano(), o.UpdatedAt.UTC().UnixNano(),
+			nanosOrNull(in.DeletedAt), in.Key)
+		if err != nil {
+			return err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		for _, r := range in.Revisions {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO observation_revisions (observation_id, revision, title, content, at)
+				VALUES (?, ?, ?, ?, ?)`, id, r.Revision, r.Title, r.Content, r.At.UTC().UnixNano()); err != nil {
+				return err
+			}
+		}
+		inserted = true
+		return nil
+	})
+	return inserted, failure(err, "importar memoria")
 }
 
 // Close cierra la base de datos.

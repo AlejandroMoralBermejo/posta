@@ -39,6 +39,15 @@ posta uninstall claudecode
 - Servidor MCP registrado con `claude mcp add --scope user posta -- <ruta>/posta mcp`.
 - Al empezar una sesión, el agente recibe el último resumen y las memorias recientes del proyecto. Un hook que falla nunca interrumpe la sesión: avisa por stderr.
 
+## Migrar desde Engram
+
+```bash
+posta import engram --dry-run   # cuenta lo que importaría
+posta import engram             # importa (idempotente: repetir no duplica)
+```
+
+Lee `~/.engram/engram.db` (o `$ENGRAM_DATA_DIR`, o `--db`) **sin modificarlo**: toma una instantánea de solo lectura (`VACUUM INTO`). Conserva fechas, revisiones, borrados y versiones anteriores. Las relaciones (`mem_judge`) y los prompts se archivan en `<datos>/engram-archive/*.json`.
+
 ## Desarrollo
 
 Requisitos: Go 1.26+. Todo se compila con `CGO_ENABLED=0` (sin dependencias de C).
