@@ -16,6 +16,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/events"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/storage"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport"
+	"github.com/AlejandroMoralBermejo/posta/plugins/handoff"
 	"github.com/AlejandroMoralBermejo/posta/plugins/inbox"
 	"github.com/AlejandroMoralBermejo/posta/plugins/peers"
 )
@@ -46,7 +47,8 @@ type Config struct {
 	Bus     *events.Bus
 	Net     transport.Transport
 	Peers   *peers.Service
-	Inbox   *inbox.Service // opcional
+	Inbox   *inbox.Service     // opcional
+	Handoff *handoff.Responder // opcional
 	BootID  string
 	Version string
 	Log     io.Writer
@@ -101,6 +103,11 @@ func (c Config) route(self transport.Peer) transport.Handler {
 			b, _ := json.Marshal(PingReply{Name: self.Name, User: self.User, OS: runtime.GOOS, Posta: c.Version,
 				BootID: c.BootID, SeenAs: from.Name, SeenBy: from.User})
 			return transport.Response{Payload: b}, nil
+		case handoff.KindRequest:
+			if c.Handoff != nil {
+				c.logf("solicitud de contexto de %s (%s)", from.Name, from.User)
+				return c.Handoff.Handle(ctx, from, req)
+			}
 		case inbox.KindDeliver:
 			if c.Inbox != nil {
 				c.logf("entrega en el buzón de %s (%s)", from.Name, from.User)

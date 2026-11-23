@@ -17,6 +17,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/memory"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/storage"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport"
+	"github.com/AlejandroMoralBermejo/posta/plugins/handoff"
 	"github.com/AlejandroMoralBermejo/posta/plugins/inbox"
 )
 
@@ -292,6 +293,7 @@ func New(svc *memory.Service, defaultProject, version string, opts ...Option) *m
 		addMessaging(s, o.net)
 		if o.inbox != nil {
 			addReply(s, o.inbox, o.net)
+			addHandoff(s, o.inbox, o.net, proj)
 		}
 	}
 	return s
@@ -341,6 +343,51 @@ func addReply(s *mcp.Server, box *inbox.Service, net func() transport.Transport)
 		func(ctx context.Context, _ *mcp.CallToolRequest, in InboxReplyIn) (*mcp.CallToolResult, InboxReplyOut, error) {
 			p, id, me, err := box.Reply(ctx, net(), in.ID, in.Text, in.Me)
 			return nil, InboxReplyOut{To: p.Name, ID: id, Me: me}, err
+		})
+}
+
+// Entradas de los traspasos.
+type (
+	HandoffSendIn struct {
+		Device  string `json:"device" jsonschema:"dispositivo destino"`
+		Content string `json:"content" jsonschema:"el traspaso: objetivo, estado actual, decisiones, siguientes pasos, archivos relevantes"`
+		Title   string `json:"title,omitempty" jsonschema:"asunto"`
+		Project string `json:"project,omitempty" jsonschema:"proyecto; por defecto el actual"`
+		To      string `json:"to,omitempty" jsonschema:"sesión destino (nombre o id)"`
+		Me      string `json:"me,omitempty" jsonschema:"tu id de agente"`
+	}
+	HandoffAskIn struct {
+		Device  string `json:"device" jsonschema:"dispositivo al que pedir contexto"`
+		Project string `json:"project,omitempty" jsonschema:"proyecto; por defecto el actual"`
+		Mode    string `json:"mode,omitempty" jsonschema:"resumen (último resumen de sesión, por defecto) o memorias"`
+		Query   string `json:"query,omitempty" jsonschema:"búsqueda, en modo memorias"`
+	}
+)
+
+func addHandoff(s *mcp.Server, box *inbox.Service, net func() transport.Transport, proj func(string) string) {
+	mcp.AddTool(s, &mcp.Tool{Name: "handoff_send", Description: "Envía un traspaso (parte de relevo) al buzón de otro dispositivo: objetivo, estado actual, decisiones, siguientes pasos y archivos relevantes."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in HandoffSendIn) (*mcp.CallToolResult, MsgSendOut, error) {
+			title := in.Title
+			if title == "" {
+				title = "Traspaso de " + proj(in.Project)
+			}
+			p, id, err := inbox.Send(ctx, net(), in.Device, inbox.Delivery{Type: inbox.TypeHandoff, Title: title, Body: in.Content,
+				Project: proj(in.Project), To: in.To, FromSession: in.Me})
+			return nil, MsgSendOut{To: p.Name, ID: id}, err
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "handoff_ask", Description: "Pide contexto de un proyecto a otro dispositivo (lo responde su servicio, sin despertar a ningún agente). Se guarda en tu buzón y se devuelve envuelto."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in HandoffAskIn) (*mcp.CallToolResult, InboxReadOut, error) {
+			from, packet, err := handoff.Ask(ctx, net(), in.Device, handoff.Request{Project: proj(in.Project), Mode: in.Mode, Query: in.Query})
+			if err != nil {
+				return nil, InboxReadOut{}, err
+			}
+			it, err := box.Receive(ctx, from, inbox.Delivery{Type: inbox.TypeHandoff, Title: "Contexto de " + from.Name + " (" + packet.Mode + ")",
+				Body: packet.Text(), Project: packet.Project})
+			if err != nil {
+				return nil, InboxReadOut{}, err
+			}
+			it, wrapped, err := box.Read(ctx, it.ID)
+			return nil, InboxReadOut{Item: FromInbox(it), Content: wrapped}, err
 		})
 }
 
