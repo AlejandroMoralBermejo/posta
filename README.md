@@ -2,9 +2,61 @@
 
 **Sistema Distribuido de Custodia, Transmisión y Coordinación del Conocimiento Contextual entre Agentes Cognitivos — Posta**
 
-Memoria persistente para agentes de programación que permite **pasar contexto entre dispositivos** (Linux, Windows, macOS) y **coordinar agentes que trabajan a la vez**, sobre Tailscale.
+## ¿Qué es?
+
+Posta es la **memoria de tus agentes de programación** (Claude Code y, más adelante, otros), con una idea extra: **esa memoria puede pasar de un ordenador a otro**.
+
+Imagina que estás trabajando con un agente en tu portátil Linux y necesitas seguir en tu PC con Windows. Sin Posta, el agente de Windows empieza de cero. Con Posta, el portátil le pasa un **parte de relevo**: qué se estaba haciendo, qué se decidió y qué falta. El agente de Windows sigue donde lo dejaste.
+
+Y si los dos agentes trabajan a la vez, pueden **mandarse mensajes** («¿compila la rama X?»), igual que harían dos compañeros.
+
+> El nombre viene de las antiguas **postas**: las paradas donde se cambiaban los caballos y se entregaba el correo para que el viaje siguiera.
+
+## ¿Cómo funciona?
+
+1. **Cada ordenador tiene su propia memoria.** Ahí se guarda lo que el agente aprende: decisiones, errores resueltos, cómo se hace cada cosa.
+2. **Al empezar a trabajar, el agente recuerda.** Recibe un resumen de la última sesión y lo más reciente del proyecto.
+3. **Los ordenadores se hablan por [Tailscale](https://tailscale.com)**, una red privada entre tus dispositivos, aunque estén en sitios distintos.
+4. **Solo hablan los dispositivos que tú emparejas.** Estar en la misma red no basta: cada uno se aprueba una vez a mano.
+5. **Lo que llega de otro ordenador es información, no órdenes.** Si un agente quiere actuar por algo que le llegó de fuera, te pide permiso primero.
+
+## Uso del día a día
+
+### Disponible ya
+
+```bash
+posta install claudecode      # conectar Posta con Claude Code (una vez)
+posta mem search windows      # buscar en la memoria
+posta mem context             # ver lo último del proyecto
+posta import engram           # traer la memoria de Engram
+```
+
+Dentro de Claude Code no hace falta ningún comando: el agente guarda y busca solo.
+
+### Próximamente
+
+```bash
+# Emparejar dispositivos (una vez por dispositivo)
+posta peers pair pc                     # pedir emparejamiento con "pc"
+posta peers pending                     # (en pc) ver quién lo pide
+posta peers accept alejandro-portatil   # (en pc) aceptar
+posta peers                             # ver dispositivos y su estado
+
+# Pasar contexto y hablar entre agentes
+posta send pc                           # enviar el parte de relevo a pc
+posta ask pc                            # pedir a pc su último contexto
+posta msg pc "¿compila la rama X?"      # mensaje al agente de pc
+posta inbox                             # ver lo recibido
+posta inbox wait                        # quedarse escuchando hasta que llegue algo
+```
+
+En Claude Code bastará con pedirlo con palabras («pásale el contexto a pc», «estate atento al buzón»). La única excepción es **`/confiar pc`**: la escribes tú para permitir que el agente actúe sobre lo que llega de `pc` en esa sesión.
 
 > Implementación propia inspirada en [Engram](https://github.com/Gentleman-Programming/engram) (MIT), no un fork. "Engram" es marca registrada de su autor.
+
+---
+
+# Detalles técnicos
 
 ## Documentación
 
