@@ -113,7 +113,7 @@ Cada decisión tiene su ADR en `docs/adr/` (issue #2). Formato: decisión, motiv
 - **ADR:** [`0008-transporte-tailscale.md`](adr/0008-transporte-tailscale.md)
 
 ### D9 — Servicio residente por dispositivo
-- **Decisión:** un servicio de usuario por máquina, que arranca con el sistema: es el nodo de red, recibe en el buzón aunque no haya agente abierto, responde a solicitudes de contexto con el último traspaso guardado **sin despertar a ningún agente**, y purga lo volátil al arrancar. Claude Code habla con él por MCP. Arranque automático: `systemd --user` (Linux), Programador de tareas al iniciar sesión (Windows), LaunchAgent de `launchd` (macOS).
+- **Decisión:** un servicio de usuario por máquina, que arranca con el sistema: es el nodo de red, recibe en el buzón aunque no haya agente abierto, responde a solicitudes de contexto con el último traspaso guardado **sin despertar a ningún agente**, y purga lo volátil al arrancar. Claude Code habla con él por MCP. Arranque automático: `systemd --user` (Linux), clave `Run` del usuario con un script sin ventana (Windows, [ADR 0018](adr/0018-servicio-residente-sin-administrador.md)), LaunchAgent de `launchd` (macOS).
 - **Motivo:** sin un proceso permanente, el buzón pasivo no tiene sentido; un único nodo por máquina evita que varias sesiones compitan.
 - **Descartado:** nodo de red solo mientras haya una sesión de agente abierta.
 - **Nota macOS:** los binarios sin firmar descargados quedan bloqueados por Gatekeeper; en v1 se instala desde código o Homebrew.

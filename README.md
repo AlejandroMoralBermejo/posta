@@ -26,6 +26,7 @@ Y si los dos agentes trabajan a la vez, pueden **mandarse mensajes** («¿compil
 
 ```bash
 posta install claudecode      # conectar Posta con Claude Code (una vez)
+posta service install         # dejar Posta siempre en marcha (arranca con la sesión)
 posta mem search windows      # buscar en la memoria
 posta mem context             # ver lo último del proyecto
 posta import engram           # traer la memoria de Engram
