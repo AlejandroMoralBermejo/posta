@@ -88,9 +88,11 @@ func Run(ctx context.Context, c Config) error {
 	if err != nil {
 		return err
 	}
-	c.logf("Posta %s escuchando como %s (%s) en %s", c.Version, self.Name, self.User, self.Addr)
+	ready := transport.OnReady(ctx, func() {
+		c.logf("Posta %s escuchando como %s (%s) en %s", c.Version, self.Name, self.User, self.Addr)
+	})
 	open := map[string]bool{PingKind: true}
-	return c.Net.Serve(ctx, c.Peers.Gate(open, c.route(self)))
+	return c.Net.Serve(ready, c.Peers.Gate(open, c.route(self)))
 }
 
 // route atiende las peticiones que ya pasaron el filtro de confianza.

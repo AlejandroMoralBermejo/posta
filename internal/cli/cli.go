@@ -778,7 +778,9 @@ func (e *env) openGuard() (*guard.Guard, error) {
 // la configuración de Claude Code (de donde salen los hooks), el comando
 // /confiar y los datos de Posta (estado del guardián incluido).
 func (e *env) protectedPaths() []string {
-	out := []string{"/.claude/settings"}
+	// Rutas completas primero (son las que aparecen en el motivo); el patrón
+	// genérico, que cubre también los settings de cualquier proyecto, al final.
+	var out []string
 	if p, err := e.installer().SettingsPath(agent.InstallOptions{}); err == nil {
 		dir := filepath.Dir(p)
 		out = append(out, filepath.Join(dir, "settings"), filepath.Join(dir, "commands", claudecode.TrustCommandName+".md"))
@@ -786,7 +788,7 @@ func (e *env) protectedPaths() []string {
 	if dir, err := e.resolveDataDir(); err == nil {
 		out = append(out, dir)
 	}
-	return out
+	return append(out, "/.claude/settings")
 }
 
 // preToolUse decide sobre una herramienta. Fallo cerrado: si algo falla,

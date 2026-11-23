@@ -160,6 +160,22 @@ func RemoteMessage(err error) string {
 	return err.Error()
 }
 
+type readyKey struct{}
+
+// OnReady devuelve un contexto que hace que Serve llame a f en cuanto esté
+// escuchando de verdad (no antes: un segundo servicio que no consigue el
+// puerto no debe anunciarse).
+func OnReady(ctx context.Context, f func()) context.Context {
+	return context.WithValue(ctx, readyKey{}, f)
+}
+
+// Ready lo llaman las implementaciones de Serve al empezar a escuchar.
+func Ready(ctx context.Context) {
+	if f, ok := ctx.Value(readyKey{}).(func()); ok && f != nil {
+		f()
+	}
+}
+
 func lower(s string) string {
 	b := []byte(s)
 	for i, c := range b {
