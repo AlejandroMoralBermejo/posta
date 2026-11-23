@@ -34,3 +34,7 @@ plugins/                 → handoff, inbox, peers, tailscale, audit
 adapters/claudecode/     → adaptador para Claude Code
 docs/                    → diseño y ADRs
 ```
+
+## Licencia
+
+MIT. Si se copia código de Engram (MIT), se conserva su aviso de copyright junto al código copiado.
