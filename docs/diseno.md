@@ -204,10 +204,10 @@ Cada plugin declara una ficha en código:
 
 | Campo | Ejemplo | Uso |
 |---|---|---|
-| `ID` | `inbox` | Identificador con espacio de nombres propio; no puede colisionar con el núcleo |
+| `ID` | `posta.inbox` | Identificador con espacio de nombres (`espacio.nombre`); el espacio `kernel` está reservado |
 | `Version` | `0.1.0` | Versión del plugin |
 | `MinKernel` | `0.1.0` | Versión mínima del núcleo; si no se cumple, el plugin no se activa |
-| `Capabilities` | `memory.read`, `net.listen` | Lo que pide. **Los permisos se derivan de aquí**; el plugin no se los concede a sí mismo y la composición solo puede restringir |
+| `Capabilities` | `memory.read`, `net.listen` | Lo que pide, del catálogo cerrado (`memory.read`, `memory.write`, `net.listen`, `net.dial`). **Los permisos se derivan de aquí**; el plugin no se los concede a sí mismo y la composición solo puede restringir |
 | `Subscribes` | `sesion.cerrada.v1` | Eventos a los que reacciona |
 
 Reglas tomadas de Haga-harness: el guardián de seguridad pertenece al núcleo y ningún plugin puede desactivarlo; cada puerto tiene una implementación falsa y una batería de conformidad; los errores salen de un catálogo cerrado y los tests comprueban códigos, no mensajes.

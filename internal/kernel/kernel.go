@@ -6,4 +6,4 @@ package kernel
 
 // Version es la versión del núcleo. Los plugins declaran la versión mínima
 // que necesitan (ADR 0012).
-const Version = "0.0.0"
+const Version = "0.1.0"
