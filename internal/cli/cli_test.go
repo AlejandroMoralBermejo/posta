@@ -644,12 +644,13 @@ func TestSessionAddressedConversation(t *testing.T) {
 
 	// Windows responde por id; Linux, escuchando solo lo suyo, lo recibe.
 	back := listen(linux, linuxID, "20s")
-	if out, stderr, code := pc.run("", "inbox", "reply", "1", "Tú eres "+linuxID+", yo soy "+pcEngram, "--me", pcEngram); code != 0 {
+	// Responde SIN --me (como hizo el agente real): Posta deduce su id.
+	if out, stderr, code := pc.run("", "inbox", "reply", "1", "Tú eres "+linuxID+", yo soy "+pcEngram); code != 0 || !strings.Contains(out, "como sesión "+pcEngram) {
 		t.Fatalf("reply: %d %q %q", code, out, stderr)
 	}
 	select {
 	case r := <-back:
-		if r.code != 0 || !strings.Contains(r.out, "yo soy "+pcEngram) || !strings.Contains(r.out, "Para: "+linuxID) {
+		if r.code != 0 || !strings.Contains(r.out, "yo soy "+pcEngram) || !strings.Contains(r.out, "Para: "+linuxID) || !strings.Contains(r.out, "De la sesión: "+pcEngram) {
 			t.Fatalf("Linux no recibió la respuesta dirigida: %d %q", r.code, r.out)
 		}
 	case <-time.After(30 * time.Second):

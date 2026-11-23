@@ -1167,6 +1167,7 @@ func (e *env) openInbox(store *sqlitestore.Store) (*inbox.Service, func(), error
 	closers := []func(){func() { _ = box.Close() }}
 	if sess, closeSess, err := e.openSessions(); err == nil {
 		svc.SetNamer(sess.Name)
+		svc.SetResolver(sess.Resolve)
 		closers = append(closers, closeSess)
 	}
 	return svc, func() {
@@ -1202,6 +1203,7 @@ func (e *env) inboxCmd(ctx context.Context, args []string) error {
 		sub, args = args[0], args[1:]
 	}
 	f := newFlags("inbox " + sub)
+	port := e.port(f)
 	unread := f.Bool("unread", false, "")
 	waitFor := f.Duration("timeout", 10*time.Minute, "")
 	from := f.String("from", "", "")
@@ -1241,22 +1243,21 @@ func (e *env) inboxCmd(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		it, err := box.Get(ctx, id)
+		text, err := e.readContent(strings.Join(pos[1:], " "))
 		if err != nil {
 			return err
 		}
-		title := it.Title
-		if !strings.HasPrefix(title, "Re: ") {
-			title = "Re: " + title
+		dev, rid, sentAs, err := box.Reply(ctx, e.sys.Network(*port), id, text, *me)
+		if err != nil {
+			return err
 		}
-		args := []string{it.FromName, strings.Join(pos[1:], " ")}
-		if it.FromSession != "" {
-			args = append(args, "--to", it.FromSession)
-		}
-		if *me != "" {
-			args = append(args, "--me", *me)
-		}
-		return e.msg(ctx, args, title, "")
+		return e.emit(*f.json, map[string]any{"to": dev.Name, "id": rid, "me": sentAs}, func(w io.Writer) {
+			fmt.Fprintf(w, "Respuesta entregada en el buzón de %s (#%d)", dev.Name, rid)
+			if sentAs != "" {
+				fmt.Fprintf(w, " como sesión %s", sentAs)
+			}
+			fmt.Fprintln(w, ".")
+		})
 	case "list":
 		items, err := box.Find(ctx, filter())
 		if err != nil {

@@ -201,6 +201,16 @@ type (
 		Me     string `json:"me,omitempty" jsonschema:"tu id de agente, para que te puedan responder"`
 		Title  string `json:"title,omitempty" jsonschema:"asunto"`
 	}
+	InboxReplyIn struct {
+		ID   int64  `json:"id" jsonschema:"id del elemento del buzón al que respondes"`
+		Text string `json:"text" jsonschema:"texto de la respuesta"`
+		Me   string `json:"me,omitempty" jsonschema:"tu id de agente"`
+	}
+	InboxReplyOut struct {
+		To string `json:"to"`
+		ID int64  `json:"id"`
+		Me string `json:"me,omitempty" jsonschema:"id de sesión con el que se envió"`
+	}
 	MsgSendOut struct {
 		To string `json:"to"`
 		ID int64  `json:"id" jsonschema:"id en el buzón del destinatario"`
@@ -280,6 +290,9 @@ func New(svc *memory.Service, defaultProject, version string, opts ...Option) *m
 	}
 	if o.net != nil {
 		addMessaging(s, o.net)
+		if o.inbox != nil {
+			addReply(s, o.inbox, o.net)
+		}
 	}
 	return s
 }
@@ -322,6 +335,14 @@ func addInbox(s *mcp.Server, box *inbox.Service, proj func(string) string) {
 
 // InboxTools lista las herramientas del buzón.
 var InboxTools = []string{"inbox_list", "inbox_read", "inbox_pin", "inbox_wait"}
+
+func addReply(s *mcp.Server, box *inbox.Service, net func() transport.Transport) {
+	mcp.AddTool(s, &mcp.Tool{Name: "inbox_reply", Description: "Responde a un elemento del buzón: al dispositivo y a la sesión que lo envió. Indica me=tu id (si falta, se deduce cuando el mensaje iba a tu sesión)."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in InboxReplyIn) (*mcp.CallToolResult, InboxReplyOut, error) {
+			p, id, me, err := box.Reply(ctx, net(), in.ID, in.Text, in.Me)
+			return nil, InboxReplyOut{To: p.Name, ID: id, Me: me}, err
+		})
+}
 
 func addMessaging(s *mcp.Server, net func() transport.Transport) {
 	mcp.AddTool(s, &mcp.Tool{Name: "msg_send", Description: "Envía un mensaje al buzón del agente de otro dispositivo emparejado (por ejemplo, «¿compila la rama X?»)."},

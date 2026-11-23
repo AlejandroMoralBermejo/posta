@@ -257,4 +257,13 @@ func TestMsgSendAndInboxWaitTools(t *testing.T) {
 	if !strings.Contains(waited.Content, "sí, compila") || !strings.Contains(waited.Content, "<"+untrusted.Tag) {
 		t.Fatalf("inbox_wait: %+v", waited)
 	}
+	var replied mcpserver.InboxReplyOut
+	mustCall(t, cs, "inbox_reply", map[string]any{"id": waited.Item.ID, "text": "perfecto", "me": "6dd9c393-aaaa"}, &replied)
+	if replied.To != "pc" || replied.Me != "6dd9c393-aaaa" {
+		t.Fatalf("inbox_reply: %+v", replied)
+	}
+	got, _ := remote.Find(ctx, inbox.Filter{Text: "perfecto"})
+	if len(got) != 1 || got[0].FromSession != "6dd9c393-aaaa" || !strings.HasPrefix(got[0].Title, "Re: ") {
+		t.Fatalf("respuesta en el buzón remoto: %+v", got)
+	}
 }

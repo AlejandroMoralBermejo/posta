@@ -69,7 +69,8 @@ func FormatContext(project, sessionID string, c memory.Context) string {
 	fmt.Fprintf(&b, "## Posta — memoria de «%s»\n\n", project)
 	fmt.Fprintf(&b, "Tu id de agente (sesión): %s\n", sessionID)
 	b.WriteString("Memoria: mem_search, mem_get_observation, mem_save, mem_session_summary.\n")
-	b.WriteString("Otros agentes: msg_send(to_device, text, to=nombre o id de su sesión, me=tu id) · inbox_wait(me=tu id) para escuchar solo lo tuyo.\n")
+	b.WriteString("Otros agentes: msg_send(device, text, to=nombre o id de su sesión, me=tu id) · inbox_reply(id, text, me=tu id) · inbox_wait(me=tu id) para escuchar solo lo tuyo.\n")
+	b.WriteString("Incluye SIEMPRE me=tu id al escribir: así el otro agente puede responderte por id.\n")
 	if len(c.Summaries) > 0 {
 		b.WriteString("\n### Última sesión\n\n")
 		b.WriteString(strings.TrimSpace(c.Summaries[0].Content))

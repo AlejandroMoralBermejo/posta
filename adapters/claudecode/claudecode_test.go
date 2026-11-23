@@ -291,3 +291,34 @@ func TestSessionsRegistry(t *testing.T) {
 		t.Fatal("sesión desconocida debe dar nombre vacío")
 	}
 }
+
+func TestResolveSessionByIDPrefixOrName(t *testing.T) {
+	s, err := claudecode.OpenSessions(filepath.Join(t.TempDir(), "claudecode.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	record := func(id, title string) {
+		p := writeTranscript(t, `{"type":"ai-title","aiTitle":"`+title+`","sessionId":"`+id+`"}`)
+		if err := s.Record(ctx, claudecode.HookInput{SessionID: id, TranscriptPath: p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("aaaaaaaa-1111", "Contexto de Posta")
+	record("bbbbbbbb-2222", "Otra tarea")
+	record("cccccccc-3333", "Contexto de Posta") // mismo nombre, más reciente
+
+	cases := map[string]string{
+		"aaaaaaaa-1111":     "aaaaaaaa-1111",
+		"BBBBBBBB":          "bbbbbbbb-2222",
+		"contexto de posta": "cccccccc-3333",
+		"aaaa":              "",
+		"Nadie":             "",
+		"":                  "",
+	}
+	for addr, want := range cases {
+		if got := s.Resolve(ctx, addr); got != want {
+			t.Errorf("Resolve(%q) = %q, se esperaba %q", addr, got, want)
+		}
+	}
+}
