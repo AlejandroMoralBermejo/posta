@@ -92,6 +92,14 @@ posta audit --event guardian     # solo los del guardián
 posta audit verify               # comprobar que nadie ha alterado el registro
 ```
 
+### El panel
+
+```bash
+posta tui
+```
+
+Buzón, dispositivos y auditoría en una sola pantalla de la terminal, actualizándose solos. Es **de solo lectura**: para responder o emparejar se usan los comandos.
+
 > Implementación propia inspirada en [Engram](https://github.com/Gentleman-Programming/engram) (MIT), no un fork. "Engram" es marca registrada de su autor.
 
 ---
