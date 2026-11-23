@@ -24,6 +24,13 @@ Reglas:
 | `plugin.version_incompatible` | El plugin requiere una versión del núcleo más nueva | 5 | -32009 |
 | `plugin.unknown_capability` | El plugin pide una capacidad que no existe | 4 | -32602 |
 | `plugin.capability_denied` | El plugin no tiene concedida esa capacidad | 6 | -32003 |
+| `plugin.no_provider` | Ningún plugin activo proporciona ese servicio | 7 | -32004 |
+| `transport.unavailable` | La red entre dispositivos no está disponible o no tiene sesión iniciada | 7 | -32004 |
+| `transport.unidentified` | No se pudo identificar al remitente en la red | 6 | -32003 |
+| `transport.peer_not_found` | No hay ningún dispositivo con ese nombre en la red | 3 | -32001 |
+| `transport.unreachable` | El dispositivo no responde (apagado, sin Posta o sin red) | 7 | -32004 |
+| `transport.unknown_kind` | El dispositivo remoto no atiende ese tipo de petición | 4 | -32602 |
+| `transport.remote_error` | El dispositivo remoto devolvió un error sin código conocido | 1 | -32603 |
 
 ## Códigos de salida de la CLI
 
@@ -36,9 +43,10 @@ Reglas:
 | 4 | Entrada inválida |
 | 5 | Conflicto (estado, versión, duplicado) |
 | 6 | Denegado (permisos, confianza, guardián) |
+| 7 | No disponible (red caída, dispositivo apagado, servicio ausente) |
 
 ## Errores MCP
 
-Siguen JSON-RPC 2.0: `-32602` parámetros inválidos, `-32603` error interno y el rango de aplicación `-32000` a `-32099` (`-32001` no encontrado, `-32003` denegado, `-32009` conflicto). El código de Posta viaja además en `error.data.code`.
+Siguen JSON-RPC 2.0: `-32602` parámetros inválidos, `-32603` error interno y el rango de aplicación `-32000` a `-32099` (`-32001` no encontrado, `-32003` denegado, `-32004` no disponible, `-32009` conflicto). El código de Posta viaja además en `error.data.code`.
 
 Los códigos de los milestones siguientes (`peer.*`, `guard.*`…) se añaden con las issues que los usan.

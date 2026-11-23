@@ -29,7 +29,11 @@ posta install claudecode      # conectar Posta con Claude Code (una vez)
 posta mem search windows      # buscar en la memoria
 posta mem context             # ver lo último del proyecto
 posta import engram           # traer la memoria de Engram
+posta net status              # ver los dispositivos de la red
+posta net ping pc             # comprobar que otro dispositivo con Posta responde
 ```
+
+Instalación y prueba de red paso a paso: [docs/instalacion.md](docs/instalacion.md).
 
 Dentro de Claude Code no hace falta ningún comando: el agente guarda y busca solo.
 
@@ -102,7 +106,7 @@ Lee `~/.engram/engram.db` (o `$ENGRAM_DATA_DIR`, o `--db`) **sin modificarlo**: 
 
 ## Desarrollo
 
-Requisitos: Go 1.26+. Todo se compila con `CGO_ENABLED=0` (sin dependencias de C).
+Requisitos: Go 1.27.4+ (lo exige el cliente oficial de Tailscale). Todo se compila con `CGO_ENABLED=0` (sin dependencias de C).
 
 | Comando | Qué hace |
 |---|---|

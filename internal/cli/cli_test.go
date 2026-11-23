@@ -12,6 +12,8 @@ import (
 
 	"github.com/AlejandroMoralBermejo/posta/internal/cli"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport/transportfake"
 	"github.com/AlejandroMoralBermejo/posta/internal/mcpserver"
 )
 
@@ -20,6 +22,7 @@ type harness struct {
 	env map[string]string
 	reg *recRegistrar
 	bin string
+	net transport.Transport
 }
 
 type recRegistrar struct{ calls []string }
@@ -50,6 +53,7 @@ func (h *harness) run(stdin string, args ...string) (string, string, int) {
 		Getwd:      func() (string, error) { return h.t.TempDir(), nil },
 		Executable: func() (string, error) { return filepath.Join(h.bin, "posta"), nil },
 		Registrar:  h.reg,
+		Network:    func(int) transport.Transport { return h.net },
 	})
 	return out.String(), errOut.String(), code
 }
@@ -249,5 +253,46 @@ func TestProjectRenameFromCLI(t *testing.T) {
 	}
 	if _, _, code := h.run("", "project", "rename", "a", "A"); code != errs.ExitInvalid {
 		t.Fatalf("rename al mismo nombre: código %d", code)
+	}
+}
+
+func TestNetStatusAndPingFromCLI(t *testing.T) {
+	n := transportfake.NewNetwork()
+	me := n.Join(transport.Peer{ID: "n1", Name: "alejandro-portatil", User: "ana@example.com", Addr: "100.64.0.1"})
+	pc := n.Join(transport.Peer{ID: "n2", Name: "pc", User: "ana@example.com", Addr: "100.64.0.2"})
+
+	// El "pc" atiende pings con el mismo comando que se usaría en Windows.
+	server := newHarness(t)
+	server.net = pc
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		var out, errOut bytes.Buffer
+		cli.Run(ctx, []string{"net", "serve"}, cli.IO{In: strings.NewReader(""), Out: &out, Err: &errOut,
+			Getenv: func(string) string { return "" }, Getwd: os.Getwd,
+			Network: func(int) transport.Transport { return pc }})
+		close(done)
+	}()
+	defer func() { cancel(); <-done }()
+	for !n.Serving("n2") {
+		runtime.Gosched()
+	}
+
+	h := newHarness(t)
+	h.net = me
+	out, stderr, code := h.run("", "net", "status")
+	if code != 0 || !strings.Contains(out, "alejandro-portatil") || !strings.Contains(out, "pc") {
+		t.Fatalf("net status: %d %q %q", code, out, stderr)
+	}
+	out, stderr, code = h.run("", "net", "ping", "PC")
+	if code != 0 || !strings.Contains(out, "pc responde") || !strings.Contains(out, "Te ve como: alejandro-portatil") {
+		t.Fatalf("net ping: %d %q %q", code, out, stderr)
+	}
+	if _, _, code := h.run("", "net", "ping", "nadie"); code != errs.ExitNotFound {
+		t.Fatalf("ping a dispositivo inexistente: código %d", code)
+	}
+	n.SetDown(true)
+	if _, _, code := h.run("", "net", "status"); code != errs.ExitUnavailable {
+		t.Fatalf("red caída: código %d, se esperaba %d", code, errs.ExitUnavailable)
 	}
 }

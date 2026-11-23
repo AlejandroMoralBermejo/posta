@@ -24,13 +24,14 @@ func (c Code) String() string { return c.id }
 
 // Códigos de salida de la CLI. Son estables: los scripts pueden depender de ellos.
 const (
-	ExitOK       = 0
-	ExitInternal = 1
-	ExitUsage    = 2
-	ExitNotFound = 3
-	ExitInvalid  = 4
-	ExitConflict = 5
-	ExitDenied   = 6
+	ExitOK          = 0
+	ExitInternal    = 1
+	ExitUsage       = 2
+	ExitNotFound    = 3
+	ExitInvalid     = 4
+	ExitConflict    = 5
+	ExitDenied      = 6
+	ExitUnavailable = 7
 )
 
 // Códigos de error MCP (JSON-RPC 2.0). Los de -32000 a -32099 son de la
@@ -41,6 +42,7 @@ const (
 	MCPNotFound      = -32001
 	MCPConflict      = -32009
 	MCPDenied        = -32003
+	MCPUnavailable   = -32004
 )
 
 // Info describe un código del catálogo.
@@ -80,6 +82,14 @@ var (
 	PluginVersionIncompatible = def("plugin.version_incompatible", "El plugin requiere una versión del núcleo más nueva", ExitConflict, MCPConflict)
 	PluginUnknownCapability   = def("plugin.unknown_capability", "El plugin pide una capacidad que no existe", ExitInvalid, MCPInvalidParams)
 	PluginCapabilityDenied    = def("plugin.capability_denied", "El plugin no tiene concedida esa capacidad", ExitDenied, MCPDenied)
+	PluginNoProvider          = def("plugin.no_provider", "Ningún plugin activo proporciona ese servicio", ExitUnavailable, MCPUnavailable)
+
+	TransportUnavailable  = def("transport.unavailable", "La red entre dispositivos no está disponible o no tiene sesión iniciada", ExitUnavailable, MCPUnavailable)
+	TransportUnidentified = def("transport.unidentified", "No se pudo identificar al remitente en la red", ExitDenied, MCPDenied)
+	TransportPeerNotFound = def("transport.peer_not_found", "No hay ningún dispositivo con ese nombre en la red", ExitNotFound, MCPNotFound)
+	TransportUnreachable  = def("transport.unreachable", "El dispositivo no responde (apagado, sin Posta o sin red)", ExitUnavailable, MCPUnavailable)
+	TransportUnknownKind  = def("transport.unknown_kind", "El dispositivo remoto no atiende ese tipo de petición", ExitInvalid, MCPInvalidParams)
+	TransportRemoteError  = def("transport.remote_error", "El dispositivo remoto devolvió un error sin código conocido", ExitInternal, MCPInternal)
 )
 
 // Catalog devuelve todos los códigos, ordenados por identificador.

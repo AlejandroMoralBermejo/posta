@@ -1,0 +1,69 @@
+# Instalar Posta y probar la red
+
+Guía para instalar Posta desde el código en **Linux, macOS o Windows** y comprobar que dos dispositivos se ven por Tailscale.
+
+## Requisitos
+
+- **Go 1.27.4 o superior** (`go version`).
+- **Git.**
+- **Tailscale instalado y con sesión iniciada.** `tailscale status` debe mostrar el dispositivo conectado.
+
+## Instalar
+
+```bash
+git clone https://github.com/AlejandroMoralBermejo/posta.git
+cd posta
+```
+
+**Linux / macOS:**
+
+```bash
+CGO_ENABLED=0 go build -trimpath -o ~/.local/bin/posta ./cmd/posta
+posta version
+```
+
+**Windows (PowerShell):**
+
+```powershell
+$dir = "$env:LOCALAPPDATA\posta\bin"
+New-Item -ItemType Directory -Force $dir | Out-Null
+$env:CGO_ENABLED = "0"; go build -trimpath -o "$dir\posta.exe" ./cmd/posta
+# Añadir al PATH del usuario (una vez; abre una terminal nueva después)
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$dir", "User")
+posta version
+```
+
+## Probar la red entre dos dispositivos
+
+En el dispositivo que **responde** (por ejemplo, el PC con Windows):
+
+```bash
+posta net status   # debe mostrar este dispositivo y el resto de la red
+posta net serve    # se queda escuchando; Ctrl+C para parar
+```
+
+> **Windows:** la primera vez, el cortafuegos puede preguntar si Posta puede aceptar conexiones. Permítelo en **redes privadas**. Posta solo escucha en la IP de Tailscale, nunca en la red local.
+
+En el **otro** dispositivo:
+
+```bash
+posta net ping pc
+# pc responde (alejandro…, Posta 0.1.0, windows) en 35 ms.
+# Te ve como: alejandro-portatil (alejandro…)
+```
+
+| Resultado | Significado |
+|---|---|
+| `pc responde …` | Funciona: la red y la identificación del remitente (`WhoIs`) van bien en los dos sistemas |
+| `transport.unreachable` (salida 7) | `posta net serve` no está en marcha en el otro lado, o el cortafuegos lo bloquea |
+| `transport.peer_not_found` (salida 3) | Ese nombre no está en la red; revisa `posta net status` |
+| `transport.unavailable` (salida 7) | Tailscale no está en marcha o no tiene sesión iniciada en este dispositivo |
+
+## Conectar con Claude Code (opcional)
+
+```bash
+posta install claudecode --dry-run   # ver qué cambiaría
+posta install claudecode
+```
+
+Si el dispositivo usa Engram: `posta import engram` trae su memoria sin modificarla. Después, `claude plugin disable engram@engram` (reversible con `enable`).
