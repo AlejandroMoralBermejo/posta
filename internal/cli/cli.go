@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -135,6 +136,7 @@ Comandos:
   peers accept  DISPOSITIVO       aceptar una solicitud
   peers reject  DISPOSITIVO       rechazar una solicitud
   peers revoke  DISPOSITIVO       retirar la confianza (inmediato)
+  peers gold|ungold DISPOSITIVO   poner o quitar de la lista dorada (confianza plena: no pregunta ni contamina)
   audit [--event E] [--since 24h] [--text T] [--limit N]   registro de seguridad
   audit verify                    comprobar que el registro no se ha alterado
   tui                             panel de control: buzón, dispositivos, auditoría, servicio, configuración y ayuda
@@ -940,7 +942,7 @@ func (e *env) openCodePreToolUse(ctx context.Context, raw []byte) error {
 	}
 	defer func() { _ = g.Close() }()
 	g.SetApproval(e.settings().Security.AskApproval)
-	verdict = g.Decide(ctx, in.SessionID, opencode.Classify(gi.ToolName, gi.ToolInput, e.protectedPaths()))
+	verdict = g.Decide(ctx, in.SessionID, withCLITrust(opencode.Policy).Classify(gi.ToolName, gi.ToolInput, e.protectedPaths()))
 	if verdict.Decision != guard.Allow {
 		bus, closeBus := e.securityBus(io.Discard)
 		defer closeBus()
@@ -1128,7 +1130,7 @@ func (e *env) preToolUse(ctx context.Context, raw []byte) {
 	}
 	defer func() { _ = g.Close() }()
 	g.SetApproval(e.settings().Security.AskApproval)
-	verdict = g.Decide(ctx, in.SessionID, claudecode.Classify(gi, e.protectedPaths()))
+	verdict = g.Decide(ctx, in.SessionID, withCLITrust(claudecode.Policy).Classify(gi.ToolName, gi.ToolInput, e.protectedPaths()))
 	if verdict.Decision != guard.Allow {
 		bus, closeBus := e.securityBus(io.Discard) // la auditoría nunca cambia la decisión
 		defer closeBus()
@@ -1287,6 +1289,49 @@ func (e *env) audit(ctx context.Context, args []string) error {
 	})
 }
 
+// cliTrustCommands son los comandos de esta CLI que conceden confianza o bajan
+// la seguridad: aceptar dispositivos, la lista dorada y cambiar la
+// configuración. Solo el humano puede ejecutarlos (en su terminal o en el
+// panel); si los lanza un agente, el guardián los bloquea siempre. Leer
+// (posta peers, posta config, config get) o QUITAR confianza (ungold,
+// revoke) sí se permite.
+var cliTrustCommands = regexp.MustCompile(`\bpeers\s+["']?(gold|accept)\b|\bconfig\s+["']?set\b`)
+
+// withCLITrust añade a la política de un agente los comandos de la CLI que
+// conceden confianza.
+func withCLITrust(p guard.Policy) guard.Policy {
+	p.TrustPatterns = append(append([]*regexp.Regexp{}, p.TrustPatterns...), cliTrustCommands)
+	return p
+}
+
+// ---- lista dorada --------------------------------------------------------------
+
+func (e *env) peersPath() (string, error) {
+	dir, err := e.resolveDataDir()
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "peers.db")
+	if _, err := os.Stat(path); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// goldNames son los nombres de los dispositivos de la lista dorada.
+func (e *env) goldNames(ctx context.Context) []string {
+	path, err := e.peersPath()
+	if err != nil {
+		return nil
+	}
+	store, err := peers.OpenSQLite(path)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = store.Close() }()
+	return peers.New(store, nil).GoldNames(ctx)
+}
+
 // ---- alias ---------------------------------------------------------------------
 
 // aliasNet resuelve también los alias de los pares de confianza. El nombre
@@ -1371,10 +1416,14 @@ func (e *env) taintOrigins(ctx context.Context, sources []claudecode.Source) []s
 		}
 		cancel()
 	}
+	gold := map[string]bool{}
+	for _, n := range e.goldNames(ctx) {
+		gold[n] = true
+	}
 	set := map[string]bool{}
 	for _, s := range sources {
-		if own != "" && s.User == own {
-			continue
+		if (own != "" && s.User == own) || gold[s.Device] {
+			continue // tu misma cuenta (si así lo configuraste) o tu lista dorada
 		}
 		set[s.Device] = true
 	}
@@ -1776,8 +1825,8 @@ func (e *env) peers(ctx context.Context, args []string) error {
 		return err
 	}
 	defer closeFn()
-	need := func(n int) error {
-		if len(pos) != n {
+	need := func() error {
+		if len(pos) != 1 {
 			return usageError{"peers " + sub + " necesita el nombre del dispositivo"}
 		}
 		return nil
@@ -1821,11 +1870,29 @@ func (e *env) peers(ctx context.Context, args []string) error {
 				if r.Alias != "" {
 					name += " (" + r.Alias + ")"
 				}
+				if r.Gold {
+					name = "★ " + name
+				}
 				fmt.Fprintf(w, "  %-30s %-32s %-42s %s\n", name, r.User, label, conn)
 			}
 		})
+	case "gold", "ungold":
+		if err := need(); err != nil {
+			return err
+		}
+		r, err := svc.SetGold(ctx, pos[0], sub == "gold")
+		if err != nil {
+			return err
+		}
+		return e.emit(*f.json, r, func(w io.Writer) {
+			if r.Gold {
+				fmt.Fprintf(w, "★ %s está en tu lista dorada: sus agentes pueden pedirte cosas sin que el tuyo te pregunte (salvo lo sensible) y no contamina la sesión.\n", r.Name)
+				return
+			}
+			fmt.Fprintf(w, "%s ya no está en la lista dorada (sigue emparejado).\n", r.Name)
+		})
 	case "pair":
-		if err := need(1); err != nil {
+		if err := need(); err != nil {
 			return err
 		}
 		r, err := svc.Pair(ctx, pos[0])
@@ -1840,7 +1907,7 @@ func (e *env) peers(ctx context.Context, args []string) error {
 			fmt.Fprintf(w, "Solicitud enviada a %s (%s).\nAhora, en %s: posta peers accept %s\n", r.Name, r.User, r.Name, e.selfName(ctx, tr))
 		})
 	case "accept":
-		if err := need(1); err != nil {
+		if err := need(); err != nil {
 			return err
 		}
 		r, notified, err := svc.Accept(ctx, pos[0])
@@ -1854,7 +1921,7 @@ func (e *env) peers(ctx context.Context, args []string) error {
 			}
 		})
 	case "reject", "revoke":
-		if err := need(1); err != nil {
+		if err := need(); err != nil {
 			return err
 		}
 		var r peers.Record
@@ -2034,6 +2101,13 @@ func (e *env) openInbox(store *sqlitestore.Store) (*inbox.Service, func(), error
 	}
 	svc := inbox.New(box, store, e.sys.BootID, nil)
 	closers := []func(){func() { _ = box.Close() }}
+	if path, err := e.peersPath(); err == nil {
+		if ps, err := peers.OpenSQLite(path); err == nil {
+			gold := peers.New(ps, nil)
+			svc.SetGold(func(id string) bool { return gold.IsGold(context.Background(), id) })
+			closers = append(closers, func() { _ = ps.Close() })
+		}
+	}
 	if sess, closeSess, err := e.openSessions(); err == nil {
 		svc.SetNamer(sess.Name)
 		svc.SetResolver(sess.Resolve)

@@ -88,7 +88,12 @@ type Service struct {
 	now      func() time.Time
 	namer    Namer
 	resolver Resolver
+	gold     func(fromID string) bool
 }
+
+// SetGold indica cómo saber si un dispositivo (por su id verificado) está en
+// la lista dorada del usuario.
+func (s *Service) SetGold(g func(fromID string) bool) { s.gold = g }
 
 // SetNamer configura cómo resolver el nombre de una sesión (para --me).
 func (s *Service) SetNamer(n Namer) { s.namer = n }
@@ -276,11 +281,14 @@ func (s *Service) Read(ctx context.Context, id int64) (Item, string, error) {
 			return Item{}, "", err
 		}
 	}
-	return it, Wrap(it), nil
+	return it, WrapItem(it, s.gold != nil && s.gold(it.FromID)), nil
 }
 
 // Wrap envuelve un elemento para entregarlo a un agente.
-func Wrap(it Item) string {
+func Wrap(it Item) string { return WrapItem(it, false) }
+
+// WrapItem envuelve un elemento; gold: viene de la lista dorada.
+func WrapItem(it Item, gold bool) string {
 	body := it.Body
 	if it.ReplyTo != 0 {
 		body = "(responde a tu mensaje #" + itoa(it.ReplyTo) + ")\n" + body
@@ -293,7 +301,7 @@ func Wrap(it Item) string {
 		head += "Para: " + it.To + "\n"
 	}
 	return untrusted.Wrap(untrusted.Content{Kind: it.Type, Origin: it.FromName, User: it.FromUser,
-		ReceivedAt: it.ReceivedAt, Trusted: true, Body: head + "\n" + body})
+		ReceivedAt: it.ReceivedAt, Trusted: true, Gold: gold, Body: head + "\n" + body})
 }
 
 func newMsgID() string {

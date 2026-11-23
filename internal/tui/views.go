@@ -144,7 +144,7 @@ func (m Model) help() string {
 	case TabInbox:
 		return hint("↵", "leer", "l", "leído", "f", "fijar", "e", "responder", "d", "borrar") + " · " + common
 	case TabPeers:
-		return hint("a", "aceptar", "x", "rechazar", "v", "revocar", "p", "ping", "n", "emparejar nuevo") + " · " + common
+		return hint("a", "aceptar", "x", "rechazar", "v", "revocar", "g", "lista dorada", "p", "ping", "n", "emparejar") + " · " + common
 	case TabAudit:
 		if m.AuditLevel > AuditGroups {
 			return hint("↵", "detalle", "↑↓", "mover", "esc", "volver") + " · " + common
@@ -284,6 +284,9 @@ func (m Model) peerList(h int) string {
 		name := p.Name
 		if p.Alias != "" {
 			name += " (" + p.Alias + ")"
+		}
+		if p.Gold {
+			name = "★ " + name
 		}
 		return fmt.Sprintf("%-26s %-15s %-24s %s", oneLine(name, 26), p.Addr, oneLine(p.User, 24), state)
 	})

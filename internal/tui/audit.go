@@ -63,6 +63,11 @@ func describe(e audit.Entry) (icon, label, subject, detail string) {
 		return "🤝", "Dispositivo emparejado", str(p, "Name", "name"), str(p, "User", "user")
 	case "par.revocado":
 		return "✗", "Confianza revocada", str(p, "Name", "name"), str(p, "User", "user")
+	case "par.dorado":
+		if fmt.Sprint(payload(e)["Gold"]) == "true" {
+			return "★", "Añadido a la lista dorada", str(p, "Name", "name"), str(p, "User", "user")
+		}
+		return "☆", "Quitado de la lista dorada", str(p, "Name", "name"), str(p, "User", "user")
 	case "par.rechazado":
 		return "⛔", "Petición rechazada (sin confianza)", str(p, "name", "Name"), str(p, "kind")
 	case "nodo.arrancado":

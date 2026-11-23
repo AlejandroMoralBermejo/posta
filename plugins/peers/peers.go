@@ -326,13 +326,56 @@ func (s *Service) Reject(ctx context.Context, name string) (Record, error) {
 	return s.upsert(ctx, r)
 }
 
+// SetGold pone o quita un par de confianza en la lista dorada. Solo pares de
+// confianza: la lista dorada es un nivel MÁS de confianza, no un atajo.
+func (s *Service) SetGold(ctx context.Context, name string, gold bool) (Record, error) {
+	r, err := s.find(ctx, name)
+	if err != nil {
+		return Record{}, err
+	}
+	if gold && r.State != StateTrusted {
+		return Record{}, errs.Newf(errs.PeerNotTrusted, "%s no es de confianza: emparéjalo antes de ponerlo en la lista dorada", r.Name)
+	}
+	if r.Gold == gold {
+		return r, nil
+	}
+	r.Gold = gold
+	if r, err = s.upsert(ctx, r); err != nil {
+		return Record{}, err
+	}
+	s.publish(ctx, events.ParDoradoV1, r)
+	return r, nil
+}
+
+// IsGold indica si el dispositivo (por su id estable) es de confianza y está
+// en la lista dorada.
+func (s *Service) IsGold(ctx context.Context, id string) bool {
+	r, ok, err := s.store.Get(ctx, id)
+	return err == nil && ok && r.State == StateTrusted && r.Gold
+}
+
+// GoldNames devuelve los nombres de los pares de confianza de la lista dorada.
+func (s *Service) GoldNames(ctx context.Context) []string {
+	all, err := s.store.List(ctx)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, r := range all {
+		if r.State == StateTrusted && r.Gold {
+			out = append(out, strings.ToLower(r.Name))
+		}
+	}
+	return out
+}
+
 // Revoke retira la confianza de inmediato.
 func (s *Service) Revoke(ctx context.Context, name string) (Record, error) {
 	r, err := s.find(ctx, name)
 	if err != nil {
 		return Record{}, err
 	}
-	r.State, r.RemoteAccepted = StateRevoked, false
+	r.State, r.RemoteAccepted, r.Gold = StateRevoked, false, false // revocar también saca de la lista dorada
 	if r, err = s.upsert(ctx, r); err != nil {
 		return Record{}, err
 	}
