@@ -18,6 +18,7 @@ Cada decisión de diseño relevante tiene un ADR. Un ADR **nunca se borra**: si 
 | [0010](0010-seguridad-cuatro-capas.md) | Seguridad en cuatro capas frente a inyección de instrucciones | accepted |
 | [0011](0011-microkernel.md) | Arquitectura de microkernel | accepted |
 | [0012](0012-plugins-compilados.md) | Plugins compilados en el ejecutable | accepted |
+| [0013](0013-fronteras-con-tests-propios.md) | Fronteras de arquitectura impuestas con tests propios | accepted |
 
 ## Plantilla
 
@@ -37,4 +38,4 @@ supersedes: null | NNNN
 ## Referencias
 ```
 
-Nombre de archivo: `NNNN-titulo-en-minusculas.md` (solo ASCII). La validación automática de `status` y `supersedes` se añade en CI (#4).
+Nombre de archivo: `NNNN-titulo-en-minusculas.md` (solo ASCII). La validación automática (`status`, `supersedes`, nombre e indexado) está en `internal/archtest` y corre en CI.
