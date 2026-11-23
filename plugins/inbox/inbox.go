@@ -77,15 +77,44 @@ type Namer func(ctx context.Context, sessionID string) string
 
 // Service es el buzón de este dispositivo.
 type Service struct {
-	store  Store
-	memory Memory
-	boot   func() (string, error)
-	now    func() time.Time
-	namer  Namer
+	store    Store
+	memory   Memory
+	boot     func() (string, error)
+	now      func() time.Time
+	namer    Namer
+	resolver Resolver
 }
 
 // SetNamer configura cómo resolver el nombre de una sesión (para --me).
 func (s *Service) SetNamer(n Namer) { s.namer = n }
+
+// Resolver convierte una dirección (id o nombre de sesión) en el id de una
+// sesión de ESTE dispositivo, o "" si no hay ninguna. Lo aporta el
+// adaptador del agente.
+type Resolver func(ctx context.Context, addr string) string
+
+// SetResolver configura la deducción del remitente al responder.
+func (s *Service) SetResolver(r Resolver) { s.resolver = r }
+
+// Reply responde a un elemento del buzón: al mismo dispositivo y, si el
+// original venía de una sesión concreta, a esa sesión. Si me está vacío y
+// el original iba dirigido a una sesión de este dispositivo (por id o por
+// nombre), se usa el id de esa sesión como remitente.
+func (s *Service) Reply(ctx context.Context, net transport.Transport, id int64, text, me string) (transport.Peer, int64, string, error) {
+	it, err := s.store.Get(ctx, id)
+	if err != nil {
+		return transport.Peer{}, 0, "", err
+	}
+	if me == "" && it.To != "" && s.resolver != nil {
+		me = s.resolver(ctx, it.To)
+	}
+	title := it.Title
+	if !strings.HasPrefix(title, "Re: ") {
+		title = "Re: " + title
+	}
+	p, rid, err := Send(ctx, net, it.FromName, Delivery{Type: TypeMessage, Title: title, Body: text, To: it.FromSession, FromSession: me})
+	return p, rid, me, err
+}
 
 // Filter selecciona elementos del buzón.
 type Filter struct {

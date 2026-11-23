@@ -61,6 +61,45 @@ func (s *Sessions) Name(ctx context.Context, sessionID string) string {
 	return TranscriptName(path)
 }
 
+// recentWindow limita la búsqueda por nombre a sesiones vistas recientemente.
+const recentWindow = 30 * 24 * time.Hour
+
+// Resolve convierte una dirección (id, prefijo de 8+ caracteres o nombre de
+// sesión) en el id de una sesión registrada en ESTE dispositivo. Si varias
+// sesiones se llaman igual, gana la vista más recientemente. "" si ninguna.
+func (s *Sessions) Resolve(ctx context.Context, addr string) string {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return ""
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT id, transcript FROM sessions WHERE seen_at >= ? ORDER BY seen_at DESC",
+		time.Now().Add(-recentWindow).UnixNano())
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = rows.Close() }()
+	type sess struct{ id, transcript string }
+	var all []sess
+	for rows.Next() {
+		var x sess
+		if rows.Scan(&x.id, &x.transcript) == nil {
+			all = append(all, x)
+		}
+	}
+	low := strings.ToLower(addr)
+	for _, x := range all { // primero por id
+		if strings.EqualFold(x.id, addr) || (len(addr) >= 8 && strings.HasPrefix(strings.ToLower(x.id), low)) {
+			return x.id
+		}
+	}
+	for _, x := range all { // después por nombre (la más reciente primero)
+		if strings.EqualFold(TranscriptName(x.transcript), addr) {
+			return x.id
+		}
+	}
+	return ""
+}
+
 // Close cierra la base.
 func (s *Sessions) Close() error { return s.db.Close() }
 

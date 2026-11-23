@@ -30,7 +30,8 @@ También pidió **filtrar** el buzón por destinatario, por origen y por texto.
   - `--me ID`: lo dirigido a esa sesión, por id, por **id abreviado de 8 o más caracteres** (como en git) o por su nombre actual.
   - `--from`: dispositivo o sesión de origen.
   - `--text`: contiene un texto.
-- **Respuestas:** `posta inbox reply N --me MI_ID` responde **al id** de la sesión que escribió.
+- **Respuestas:** `posta inbox reply N` (y la herramienta MCP `inbox_reply`) responde **al id** de la sesión que escribió.
+  - Si no se indica `--me`, Posta lo **deduce**: si el mensaje original iba a una sesión de este dispositivo (por id o por nombre), usa el id de esa sesión. Esto se añadió en la #62 tras la prueba real: el agente de Windows respondió sin `--me`.
 - **Migración:** `inbox.db` añade las columnas nuevas si faltan, sin perder datos.
 
 ## Consecuencias

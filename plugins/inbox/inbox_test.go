@@ -316,3 +316,45 @@ func TestOldInboxDatabaseIsMigrated(t *testing.T) {
 		t.Fatalf("tras migrar: %+v %v", items, err)
 	}
 }
+
+func TestReplyInfersMySessionFromTheOriginalAddress(t *testing.T) {
+	n := transportfake.NewNetwork()
+	me := n.Join(transport.Peer{ID: "n-me", Name: "pc", User: "ana@example.com", Addr: "100.64.0.2"})
+	linuxNode := n.Join(transport.Peer{ID: "n-linux", Name: "portatil", User: "ana@example.com", Addr: "100.64.0.1"})
+	linuxBox := inbox.New(inbox.NewMemoryStore(), storagefake.New(nil), func() (string, error) { return "b", nil }, nil)
+	sctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { _ = linuxNode.Serve(sctx, linuxBox.Handle); close(done) }()
+	defer func() { cancel(); <-done }()
+	for !n.Serving("n-linux") {
+		runtime.Gosched()
+	}
+
+	box := inbox.New(inbox.NewMemoryStore(), storagefake.New(nil), func() (string, error) { return "b", nil }, nil)
+	box.SetResolver(func(_ context.Context, addr string) string {
+		if strings.EqualFold(addr, "Contexto de Posta") {
+			return "77737561-pc"
+		}
+		return ""
+	})
+	byName, _ := box.Receive(ctx, transport.Peer{ID: "n-linux", Name: "portatil"}, inbox.Delivery{Type: inbox.TypeMessage, Title: "Hola", Body: "dime tu id", To: "Contexto de Posta", FromSession: "6dd9c393-linux"})
+	unaddressed, _ := box.Receive(ctx, transport.Peer{ID: "n-linux", Name: "portatil"}, inbox.Delivery{Type: inbox.TypeMessage, Body: "para cualquiera"})
+
+	_, _, sentAs, err := box.Reply(ctx, me, byName.ID, "soy 77737561", "")
+	if err != nil || sentAs != "77737561-pc" {
+		t.Fatalf("Reply deducido = %q, %v", sentAs, err)
+	}
+	got, _ := linuxBox.List(ctx, true)
+	if len(got) != 1 || got[0].To != "6dd9c393-linux" || got[0].FromSession != "77737561-pc" || got[0].Title != "Re: Hola" {
+		t.Fatalf("respuesta recibida: %+v", got)
+	}
+	// me explícito gana; un original sin destinatario no permite deducir.
+	if _, _, sentAs, _ := box.Reply(ctx, me, byName.ID, "x", "explicito-1234"); sentAs != "explicito-1234" {
+		t.Fatalf("me explícito = %q", sentAs)
+	}
+	if _, _, sentAs, _ := box.Reply(ctx, me, unaddressed.ID, "x", ""); sentAs != "" {
+		t.Fatalf("sin destinatario no se debe deducir: %q", sentAs)
+	}
+	_, _, _, err = box.Reply(ctx, me, 999, "x", "")
+	errstest.AssertCode(t, err, errs.StorageNotFound)
+}
