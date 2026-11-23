@@ -140,6 +140,10 @@ func (s *Service) Handle(ctx context.Context, from transport.Peer, req transport
 	return transport.Response{Payload: b}, nil
 }
 
+// Get devuelve un elemento sin marcarlo como leído (sin envolver: solo para
+// metadatos como el remitente; el contenido se entrega con Read).
+func (s *Service) Get(ctx context.Context, id int64) (Item, error) { return s.store.Get(ctx, id) }
+
 // List devuelve el buzón (más recientes primero).
 func (s *Service) List(ctx context.Context, unreadOnly bool) ([]Item, error) {
 	return s.store.List(ctx, unreadOnly)
@@ -206,6 +210,56 @@ func (s *Service) Pin(ctx context.Context, id int64, project string) (Item, erro
 // Purge borra lo recibido en arranques anteriores (salvo lo fijado).
 func (s *Service) Purge(ctx context.Context, currentBoot string) (int, error) {
 	return s.store.Purge(ctx, currentBoot)
+}
+
+// WaitOptions filtra la espera.
+type WaitOptions struct {
+	// After, si no es 0, espera elementos con id mayor. Si es 0, devuelve el
+	// primer elemento SIN LEER (aunque ya estuviera antes de empezar a
+	// esperar): así no se pierde nada que llegue justo antes de escuchar.
+	After int64
+	From  string        // solo de este dispositivo (nombre)
+	Poll  time.Duration // cada cuánto se consulta el buzón (por defecto 1 s)
+}
+
+// Wait bloquea hasta que hay un elemento que cumple el filtro y lo devuelve
+// leído y envuelto. Si ctx termina antes, devuelve errs.Timeout.
+// Consulta la base del buzón periódicamente: así funciona igual en los tres
+// sistemas aunque quien recibe sea otro proceso (el servicio residente).
+func (s *Service) Wait(ctx context.Context, o WaitOptions) (Item, string, error) {
+	if o.Poll <= 0 {
+		o.Poll = time.Second
+	}
+	match := func(it Item) bool {
+		if o.From != "" && !strings.EqualFold(it.FromName, o.From) {
+			return false
+		}
+		if o.After != 0 {
+			return it.ID > o.After
+		}
+		return it.ReadAt.IsZero()
+	}
+	tick := time.NewTicker(o.Poll)
+	defer tick.Stop()
+	for {
+		items, err := s.store.List(ctx, false)
+		if err != nil {
+			if ctx.Err() != nil {
+				return Item{}, "", errs.New(errs.Timeout, "no llegó nada nuevo al buzón")
+			}
+			return Item{}, "", err
+		}
+		for i := len(items) - 1; i >= 0; i-- { // el más antiguo primero
+			if match(items[i]) {
+				return s.Read(ctx, items[i].ID)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return Item{}, "", errs.New(errs.Timeout, "no llegó nada nuevo al buzón")
+		case <-tick.C:
+		}
+	}
 }
 
 // Send entrega algo en el buzón de otro dispositivo.

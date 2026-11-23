@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AlejandroMoralBermejo/posta/internal/cli"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs"
@@ -500,4 +501,87 @@ func TestInboxDeliveryFromCLI(t *testing.T) {
 	if _, _, code := h.run("", "inbox", "read", "99"); code != errs.ExitNotFound {
 		t.Fatalf("read inexistente: código %d", code)
 	}
+}
+
+// device es un dispositivo simulado con su servicio residente en marcha.
+type device struct {
+	h   *harness
+	run func(stdin string, args ...string) (string, string, int)
+}
+
+func startDevice(t *testing.T, n *transportfake.Network, p transport.Peer) device {
+	t.Helper()
+	node := n.Join(p)
+	h := newHarness(t)
+	h.net = node
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		var o, e bytes.Buffer
+		cli.Run(ctx, []string{"daemon"}, cli.IO{In: strings.NewReader(""), Out: &o, Err: &e,
+			Getenv: func(k string) string { return h.env[k] }, Getwd: os.Getwd,
+			Network: func(int) transport.Transport { return node },
+			BootID:  func() (string, error) { return "boot-" + p.Name, nil }})
+		close(done)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	waitServing(t, n, p.ID, done)
+	return device{h: h, run: h.run}
+}
+
+func TestAgentsConverseThroughInbox(t *testing.T) {
+	n := transportfake.NewNetwork()
+	linux := startDevice(t, n, transport.Peer{ID: "n1", Name: "portatil", User: "ana@example.com", Addr: "100.64.0.1"})
+	pc := startDevice(t, n, transport.Peer{ID: "n2", Name: "pc", User: "ana@example.com", Addr: "100.64.0.2"})
+
+	// Emparejar en los dos sentidos.
+	if out, _, code := linux.run("", "peers", "pair", "pc"); code != 0 {
+		t.Fatalf("pair: %q", out)
+	}
+	if out, _, code := pc.run("", "peers", "accept", "portatil"); code != 0 {
+		t.Fatalf("accept: %q", out)
+	}
+
+	// pc escucha; el portátil pregunta.
+	type res struct {
+		out  string
+		code int
+	}
+	waiting := make(chan res, 1)
+	go func() {
+		out, _, code := pc.run("", "inbox", "wait", "--timeout", "20s", "--from", "portatil")
+		waiting <- res{out, code}
+	}()
+	if out, stderr, code := linux.run("", "msg", "pc", "¿compila", "la", "rama", "X?", "--title", "Compilación"); code != 0 || !strings.Contains(out, "entregado") {
+		t.Fatalf("msg: %d %q %q", code, out, stderr)
+	}
+	select {
+	case r := <-waiting:
+		if r.code != 0 || !strings.Contains(r.out, "Nuevo en el buzón") || !strings.Contains(r.out, "¿compila la rama X?") || !strings.Contains(r.out, "<posta-externo") {
+			t.Fatalf("inbox wait: %d %q", r.code, r.out)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("inbox wait no se despertó con el mensaje")
+	}
+
+	// pc responde; el portátil lo ve con el asunto «Re:».
+	if out, stderr, code := pc.run("", "inbox", "reply", "1", "Sí,", "compila"); code != 0 {
+		t.Fatalf("reply: %d %q %q", code, out, stderr)
+	}
+	out, _, _ := linux.run("", "inbox")
+	if !strings.Contains(out, "Re: Compilación") || !strings.Contains(out, "de pc") {
+		t.Fatalf("el portátil no recibió la respuesta: %q", out)
+	}
+
+	// Leída la respuesta, no quedan novedades: wait termina con «tiempo agotado».
+	if _, _, code := linux.run("", "inbox", "read", "1"); code != 0 {
+		t.Fatal("no se pudo leer la respuesta")
+	}
+	if _, _, code := linux.run("", "inbox", "wait", "--timeout", "50ms"); code != errs.ExitUnavailable {
+		t.Fatalf("wait sin novedades: código %d, se esperaba %d", code, errs.ExitUnavailable)
+	}
+	// Un dispositivo no emparejado no puede escribir.
+	vps := n.Join(transport.Peer{ID: "n3", Name: "vps", User: "fran@example.com", Addr: "100.64.0.3"})
+	_, _, err := inbox.Send(context.Background(), vps, "pc", inbox.Delivery{Type: inbox.TypeMessage, Body: "hola"})
+	errstest.AssertCode(t, err, errs.PeerNotTrusted)
 }

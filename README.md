@@ -44,7 +44,14 @@ posta peers revoke pc                   # retirar la confianza
 posta inbox                             # ver lo recibido (• sin leer)
 posta inbox read 3                      # leer un elemento
 posta inbox pin 3                       # conservarlo tras reiniciar
+
+# Hablar entre agentes
+posta msg pc "¿compila la rama X?"      # mensaje al agente de pc
+posta inbox reply 3 "Sí, compila"       # responder
+posta inbox wait                        # escuchar hasta que llegue algo
 ```
+
+En Claude Code basta con decir «estate atento al buzón»: el agente deja `posta inbox wait` en segundo plano y se reactiva cuando llega algo. Ningún dispositivo remoto puede lanzar un agente por su cuenta.
 
 Instalación y prueba de red paso a paso: [docs/instalacion.md](docs/instalacion.md).
 
@@ -56,8 +63,6 @@ Dentro de Claude Code no hace falta ningún comando: el agente guarda y busca so
 # Pasar contexto y hablar entre agentes
 posta send pc                           # enviar el parte de relevo a pc
 posta ask pc                            # pedir a pc su último contexto
-posta msg pc "¿compila la rama X?"      # mensaje al agente de pc
-posta inbox wait                        # quedarse escuchando hasta que llegue algo
 ```
 
 En Claude Code bastará con pedirlo con palabras («pásale el contexto a pc», «estate atento al buzón»). La única excepción es **`/confiar pc`**: la escribes tú para permitir que el agente actúe sobre lo que llega de `pc` en esa sesión.

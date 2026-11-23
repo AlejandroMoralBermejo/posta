@@ -111,6 +111,9 @@ Comandos:
   inbox [--unread]                buzón: traspasos y mensajes recibidos
   inbox read N                    leer un elemento (envuelto como información externa)
   inbox pin  N                    conservarlo tras reiniciar (memoria permanente)
+  inbox reply N TEXTO|-           responder a un elemento recibido
+  inbox wait [--timeout 10m] [--from DISPOSITIVO]   esperar a que llegue algo (escucha)
+  msg DISPOSITIVO TEXTO|- [--title]  mensaje al agente de otro dispositivo
   peers                           dispositivos emparejados y solicitudes
   peers pair    DISPOSITIVO       pedir emparejamiento (el otro debe aceptarlo)
   peers pending                   solicitudes por aceptar
@@ -207,6 +210,8 @@ func run(ctx context.Context, args []string, sys IO) error {
 		return e.service(ctx, rest[1:])
 	case "inbox":
 		return e.inboxCmd(ctx, rest[1:])
+	case "msg":
+		return e.msg(ctx, rest[1:], "", "")
 	}
 	return usageError{fmt.Sprintf("comando desconocido %q", rest[0])}
 }
@@ -275,7 +280,12 @@ func (e *env) mcp(ctx context.Context) error {
 	}
 	defer closeInbox()
 	svc := memory.New(store, events.NewBus(nil))
-	return mcpserver.New(svc, project, kernel.Version, mcpserver.WithInbox(box)).Run(ctx, &mcp.StdioTransport{})
+	port := tailscale.DefaultPort
+	if p, err := strconv.Atoi(e.sys.Getenv("POSTA_PORT")); err == nil && p > 0 {
+		port = p
+	}
+	network := func() transport.Transport { return e.sys.Network(port) }
+	return mcpserver.New(svc, project, kernel.Version, mcpserver.WithInbox(box), mcpserver.WithNetwork(network)).Run(ctx, &mcp.StdioTransport{})
 }
 
 // ---- utilidades de flags -------------------------------------------------------
@@ -1154,11 +1164,13 @@ func (e *env) openInbox(store *sqlitestore.Store) (*inbox.Service, func(), error
 
 func (e *env) inboxCmd(ctx context.Context, args []string) error {
 	sub := "list"
-	if len(args) > 0 && (args[0] == "list" || args[0] == "read" || args[0] == "pin") {
+	if len(args) > 0 && (args[0] == "list" || args[0] == "read" || args[0] == "pin" || args[0] == "reply" || args[0] == "wait") {
 		sub, args = args[0], args[1:]
 	}
 	f := newFlags("inbox " + sub)
 	unread := f.Bool("unread", false, "")
+	waitFor := f.Duration("timeout", 10*time.Minute, "")
+	from := f.String("from", "", "")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -1174,6 +1186,33 @@ func (e *env) inboxCmd(ctx context.Context, args []string) error {
 	}
 	defer closeInbox()
 	switch sub {
+	case "wait":
+		wctx, cancel := context.WithTimeout(ctx, *waitFor)
+		defer cancel()
+		it, wrapped, err := box.Wait(wctx, inbox.WaitOptions{From: *from})
+		if err != nil {
+			return err
+		}
+		return e.emit(*f.json, mcpserver.InboxReadOut{Item: mcpserver.FromInbox(it), Content: wrapped}, func(w io.Writer) {
+			fmt.Fprintf(w, "Nuevo en el buzón: #%d (%s de %s)\n%s\n", it.ID, it.Type, it.FromName, wrapped)
+		})
+	case "reply":
+		if len(pos) < 2 {
+			return usageError{"inbox reply necesita el número y el texto"}
+		}
+		id, err := parseID(pos[0])
+		if err != nil {
+			return err
+		}
+		it, err := box.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		title := it.Title
+		if !strings.HasPrefix(title, "Re: ") {
+			title = "Re: " + title
+		}
+		return e.msg(ctx, []string{it.FromName, strings.Join(pos[1:], " ")}, title, "")
 	case "list":
 		items, err := box.List(ctx, *unread)
 		if err != nil {
@@ -1231,4 +1270,29 @@ func (e *env) inboxCmd(ctx context.Context, args []string) error {
 		})
 	}
 	return usageError{fmt.Sprintf("subcomando desconocido \"inbox %s\"", sub)}
+}
+
+// msg envía un mensaje al buzón de otro dispositivo.
+func (e *env) msg(ctx context.Context, args []string, title, _ string) error {
+	f := newFlags("msg")
+	port := e.port(f)
+	t := f.String("title", title, "")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) < 2 {
+		return usageError{"msg necesita el dispositivo y el texto (o - para leerlo de la entrada estándar)"}
+	}
+	text, err := e.readContent(strings.Join(pos[1:], " "))
+	if err != nil {
+		return err
+	}
+	to, id, err := inbox.Send(ctx, e.sys.Network(*port), pos[0], inbox.Delivery{Type: inbox.TypeMessage, Title: *t, Body: text})
+	if err != nil {
+		return err
+	}
+	return e.emit(*f.json, mcpserver.MsgSendOut{To: to.Name, ID: id}, func(w io.Writer) {
+		fmt.Fprintf(w, "Mensaje entregado en el buzón de %s (#%d).\n", to.Name, id)
+	})
 }
