@@ -358,3 +358,28 @@ func TestReplyInfersMySessionFromTheOriginalAddress(t *testing.T) {
 	_, _, _, err = box.Reply(ctx, me, 999, "x", "")
 	errstest.AssertCode(t, err, errs.StorageNotFound)
 }
+
+func TestRepeatedDeliveryIsIdempotent(t *testing.T) {
+	stores(t, func(t *testing.T, f fixture) {
+		d := inbox.Delivery{Type: inbox.TypeHandoff, Body: "estado", Project: "posta", MsgID: "msg-123"}
+		a, err := f.svc.Receive(ctx, pc, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := f.svc.Receive(ctx, pc, d) // reintento
+		if err != nil || b.ID != a.ID {
+			t.Fatalf("el reintento creó otro elemento: %d vs %d (%v)", a.ID, b.ID, err)
+		}
+		other, _ := f.svc.Receive(ctx, transport.Peer{ID: "n-otro", Name: "otro"}, d) // mismo id, otro remitente
+		if other.ID == a.ID {
+			t.Fatal("el id de mensaje debe ser por remitente")
+		}
+		all, _ := f.svc.List(ctx, false)
+		if len(all) != 2 {
+			t.Fatalf("elementos = %d, se esperaban 2", len(all))
+		}
+		if res, _ := f.mem.Search(ctx, storage.Query{Text: "estado"}); len(res) != 2 {
+			t.Fatalf("el reintento duplicó la memoria: %d", len(res))
+		}
+	})
+}

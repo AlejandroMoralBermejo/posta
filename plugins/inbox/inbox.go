@@ -10,6 +10,8 @@ package inbox
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"time"
@@ -42,6 +44,8 @@ type Delivery struct {
 	// Direcciones de sesión de agente (varios agentes por dispositivo):
 	To          string `json:"to,omitempty"`           // sesión destino: su nombre o su id (vacío: cualquiera)
 	FromSession string `json:"from_session,omitempty"` // id de la sesión que envía
+	// MsgID identifica la entrega: si se repite (un reintento), no se duplica.
+	MsgID string `json:"msg_id,omitempty"`
 }
 
 // Item es un elemento del buzón.
@@ -54,6 +58,7 @@ type Item struct {
 	ReplyTo     int64
 	To          string // sesión destino (nombre o id); vacío: cualquiera del dispositivo
 	FromSession string // id de la sesión que lo envió
+	MsgID       string // id de la entrega (idempotencia)
 	FromID      string
 	FromName    string
 	FromUser    string
@@ -209,11 +214,18 @@ func (s *Service) Receive(ctx context.Context, from transport.Peer, d Delivery) 
 	if err != nil {
 		return Item{}, err
 	}
+	if d.MsgID != "" {
+		if existing, ok, err := s.store.FindByMsgID(ctx, from.ID, d.MsgID); err != nil {
+			return Item{}, err
+		} else if ok {
+			return existing, nil // reintento de una entrega ya recibida
+		}
+	}
 	boot, err := s.boot()
 	if err != nil {
 		return Item{}, errs.Wrap(errs.Internal, err, "id de arranque")
 	}
-	it := Item{Type: d.Type, Title: d.Title, Body: d.Body, Project: d.Project, ReplyTo: d.ReplyTo,
+	it := Item{MsgID: d.MsgID, Type: d.Type, Title: d.Title, Body: d.Body, Project: d.Project, ReplyTo: d.ReplyTo,
 		To: strings.TrimSpace(d.To), FromSession: strings.TrimSpace(d.FromSession), FromID: from.ID, FromName: from.Name, FromUser: from.User, BootID: boot, ReceivedAt: s.now().UTC()}
 	if d.Type == TypeHandoff && d.Project != "" {
 		o, err := s.memory.Save(ctx, storage.NewObservation{
@@ -282,6 +294,12 @@ func Wrap(it Item) string {
 	}
 	return untrusted.Wrap(untrusted.Content{Kind: it.Type, Origin: it.FromName, User: it.FromUser,
 		ReceivedAt: it.ReceivedAt, Trusted: true, Body: head + "\n" + body})
+}
+
+func newMsgID() string {
+	b := make([]byte, 12)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 func itoa(n int64) string { b, _ := json.Marshal(n); return string(b) }
@@ -382,6 +400,9 @@ func Send(ctx context.Context, net transport.Transport, to string, d Delivery) (
 	p, err := net.Resolve(ctx, to)
 	if err != nil {
 		return transport.Peer{}, 0, err
+	}
+	if d.MsgID == "" {
+		d.MsgID = newMsgID()
 	}
 	b, _ := json.Marshal(d)
 	resp, err := net.Send(ctx, p, transport.Request{Kind: KindDeliver, Payload: b})

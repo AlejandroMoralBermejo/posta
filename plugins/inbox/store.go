@@ -17,6 +17,7 @@ import (
 type Store interface {
 	Add(ctx context.Context, it Item) (Item, error)
 	Get(ctx context.Context, id int64) (Item, error)
+	FindByMsgID(ctx context.Context, fromID, msgID string) (Item, bool, error)
 	List(ctx context.Context, unreadOnly bool) ([]Item, error)
 	MarkRead(ctx context.Context, id int64, at time.Time) error
 	SetPinned(ctx context.Context, id, memoryID int64) error
@@ -48,6 +49,7 @@ func OpenSQLite(path string) (*SQLiteStore, error) {
 	for col, ddl := range map[string]string{
 		"to_addr":      "ALTER TABLE items ADD COLUMN to_addr TEXT NOT NULL DEFAULT ''",
 		"from_session": "ALTER TABLE items ADD COLUMN from_session TEXT NOT NULL DEFAULT ''",
+		"msg_id":       "ALTER TABLE items ADD COLUMN msg_id TEXT NOT NULL DEFAULT ''",
 	} {
 		var n int
 		if err := db.QueryRow("SELECT COUNT(*) FROM pragma_table_info('items') WHERE name = ?", col).Scan(&n); err != nil {
@@ -64,13 +66,13 @@ func OpenSQLite(path string) (*SQLiteStore, error) {
 	return &SQLiteStore{db: db}, nil
 }
 
-const cols = "id, type, title, body, project, reply_to, to_addr, from_session, from_id, from_name, from_user, boot_id, received_at, read_at, pinned, memory_id"
+const cols = "id, type, title, body, project, reply_to, to_addr, from_session, msg_id, from_id, from_name, from_user, boot_id, received_at, read_at, pinned, memory_id"
 
 func scan(row interface{ Scan(...any) error }) (Item, error) {
 	var it Item
 	var received int64
 	var read sql.NullInt64
-	err := row.Scan(&it.ID, &it.Type, &it.Title, &it.Body, &it.Project, &it.ReplyTo, &it.To, &it.FromSession, &it.FromID, &it.FromName,
+	err := row.Scan(&it.ID, &it.Type, &it.Title, &it.Body, &it.Project, &it.ReplyTo, &it.To, &it.FromSession, &it.MsgID, &it.FromID, &it.FromName,
 		&it.FromUser, &it.BootID, &received, &read, &it.Pinned, &it.MemoryID)
 	it.ReceivedAt = time.Unix(0, received).UTC()
 	if read.Valid {
@@ -80,9 +82,9 @@ func scan(row interface{ Scan(...any) error }) (Item, error) {
 }
 
 func (s *SQLiteStore) Add(ctx context.Context, it Item) (Item, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO items (type, title, body, project, reply_to, to_addr, from_session, from_id, from_name, from_user,
-		boot_id, received_at, memory_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		it.Type, it.Title, it.Body, it.Project, it.ReplyTo, it.To, it.FromSession, it.FromID, it.FromName, it.FromUser, it.BootID,
+	res, err := s.db.ExecContext(ctx, `INSERT INTO items (type, title, body, project, reply_to, to_addr, from_session, msg_id, from_id, from_name, from_user,
+		boot_id, received_at, memory_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		it.Type, it.Title, it.Body, it.Project, it.ReplyTo, it.To, it.FromSession, it.MsgID, it.FromID, it.FromName, it.FromUser, it.BootID,
 		it.ReceivedAt.UnixNano(), it.MemoryID)
 	if err != nil {
 		return Item{}, errs.Wrap(errs.StorageFailure, err, "guardar en el buzón")
@@ -100,6 +102,17 @@ func (s *SQLiteStore) Get(ctx context.Context, id int64) (Item, error) {
 		return Item{}, errs.Wrap(errs.StorageFailure, err, "leer el buzón")
 	}
 	return it, nil
+}
+
+func (s *SQLiteStore) FindByMsgID(ctx context.Context, fromID, msgID string) (Item, bool, error) {
+	it, err := scan(s.db.QueryRowContext(ctx, "SELECT "+cols+" FROM items WHERE from_id = ? AND msg_id = ? AND msg_id <> ''", fromID, msgID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Item{}, false, nil
+	}
+	if err != nil {
+		return Item{}, false, errs.Wrap(errs.StorageFailure, err, "leer el buzón")
+	}
+	return it, true, nil
 }
 
 func (s *SQLiteStore) List(ctx context.Context, unreadOnly bool) ([]Item, error) {
@@ -182,6 +195,17 @@ func (s *MemoryStore) Get(_ context.Context, id int64) (Item, error) {
 		return Item{}, errs.Newf(errs.StorageNotFound, "elemento %d del buzón", id)
 	}
 	return it, nil
+}
+
+func (s *MemoryStore) FindByMsgID(_ context.Context, fromID, msgID string) (Item, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, it := range s.m {
+		if it.MsgID != "" && it.FromID == fromID && it.MsgID == msgID {
+			return it, true, nil
+		}
+	}
+	return Item{}, false, nil
 }
 
 func (s *MemoryStore) List(_ context.Context, unreadOnly bool) ([]Item, error) {

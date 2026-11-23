@@ -35,6 +35,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/mcpserver"
 	"github.com/AlejandroMoralBermejo/posta/internal/migrate/engram"
 	"github.com/AlejandroMoralBermejo/posta/internal/service"
+	"github.com/AlejandroMoralBermejo/posta/plugins/handoff"
 	"github.com/AlejandroMoralBermejo/posta/plugins/inbox"
 	"github.com/AlejandroMoralBermejo/posta/plugins/peers"
 	"github.com/AlejandroMoralBermejo/posta/plugins/tailscale"
@@ -114,6 +115,8 @@ Comandos:
   inbox reply N TEXTO|-           responder a un elemento recibido
   inbox wait [--timeout 10m] [--me ID] [--from X] [--text T]   esperar a que llegue algo
   msg DISPOSITIVO TEXTO|- [--to SESIÓN] [--me MI_ID] [--title]  mensaje a otro agente
+  send DISPOSITIVO [--content C|-] [--title] [--to] [--me]   enviar un traspaso (por defecto, el último resumen de sesión)
+  ask  DISPOSITIVO [--project P] [--mode resumen|memorias] [--query Q]   pedir contexto (lo responde su servicio)
   peers                           dispositivos emparejados y solicitudes
   peers pair    DISPOSITIVO       pedir emparejamiento (el otro debe aceptarlo)
   peers pending                   solicitudes por aceptar
@@ -212,6 +215,10 @@ func run(ctx context.Context, args []string, sys IO) error {
 		return e.inboxCmd(ctx, rest[1:])
 	case "msg":
 		return e.msg(ctx, rest[1:], "", "")
+	case "send":
+		return e.send(ctx, rest[1:])
+	case "ask":
+		return e.ask(ctx, rest[1:])
 	}
 	return usageError{fmt.Sprintf("comando desconocido %q", rest[0])}
 }
@@ -1040,7 +1047,8 @@ func (e *env) runDaemon(ctx context.Context, tr transport.Transport, log io.Writ
 	bus := events.NewBus(func(sub string, ev events.Event, err error) {
 		fmt.Fprintf(log, "posta: %s: %v\n", sub, err)
 	})
-	return daemon.Run(ctx, daemon.Config{Store: store, Bus: bus, Net: tr, Peers: peerSvc, Inbox: box, BootID: boot, Version: kernel.Version, Log: log})
+	return daemon.Run(ctx, daemon.Config{Store: store, Bus: bus, Net: tr, Peers: peerSvc, Inbox: box,
+		Handoff: handoff.NewResponder(store), BootID: boot, Version: kernel.Version, Log: log})
 }
 
 func (e *env) daemon(ctx context.Context, args []string) error {
@@ -1349,5 +1357,106 @@ func (e *env) msg(ctx context.Context, args []string, title, _ string) error {
 			dest += " → sesión «" + *to + "»"
 		}
 		fmt.Fprintf(w, "Mensaje entregado en el buzón de %s (#%d).\n", dest, id)
+	})
+}
+
+// ---- traspasos -------------------------------------------------------------------
+
+// send envía un traspaso al buzón de otro dispositivo.
+func (e *env) send(ctx context.Context, args []string) error {
+	f := newFlags("send")
+	port := e.port(f)
+	content := f.String("content", "", "")
+	title := f.String("title", "", "")
+	to := f.String("to", "", "")
+	me := f.String("me", "", "")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return usageError{"send necesita el dispositivo"}
+	}
+	project, err := e.resolveProject()
+	if err != nil {
+		return err
+	}
+	body, err := e.readContent(*content)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(body) == "" {
+		// Por defecto: el último resumen de sesión propio del proyecto.
+		store, _, err := e.openStore()
+		if err != nil {
+			return err
+		}
+		p, err := handoff.Build(ctx, store, handoff.Request{Version: handoff.SchemaVersion, Project: project, Mode: handoff.ModeSummary})
+		_ = store.Close()
+		if err != nil {
+			return errs.Wrap(errs.StorageNotFound, err, "no hay resumen de sesión que enviar; escribe el traspaso con --content")
+		}
+		body = p.Text()
+	}
+	if *title == "" {
+		*title = "Traspaso de " + project
+	}
+	dev, id, err := inbox.Send(ctx, e.sys.Network(*port), pos[0], inbox.Delivery{Type: inbox.TypeHandoff, Title: *title, Body: body,
+		Project: project, To: *to, FromSession: *me})
+	if err != nil {
+		return err
+	}
+	return e.emit(*f.json, mcpserver.MsgSendOut{To: dev.Name, ID: id}, func(w io.Writer) {
+		fmt.Fprintf(w, "Traspaso de %s entregado en el buzón de %s (#%d).\n", project, dev.Name, id)
+	})
+}
+
+// ask pide contexto a otro dispositivo, lo guarda en el buzón local como
+// traspaso y lo muestra envuelto.
+func (e *env) ask(ctx context.Context, args []string) error {
+	f := newFlags("ask")
+	port := e.port(f)
+	projectFlag := f.String("project", "", "")
+	mode := f.String("mode", handoff.ModeSummary, "")
+	query := f.String("query", "", "")
+	limit := f.Int("limit", 0, "")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return usageError{"ask necesita el dispositivo"}
+	}
+	project := ProjectName(*projectFlag)
+	if project == "" {
+		if project, err = e.resolveProject(); err != nil {
+			return err
+		}
+	}
+	from, packet, err := handoff.Ask(ctx, e.sys.Network(*port), pos[0], handoff.Request{Project: project, Mode: *mode, Query: *query, Limit: *limit})
+	if err != nil {
+		return err
+	}
+	store, _, err := e.openStore()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	box, closeInbox, err := e.openInbox(store)
+	if err != nil {
+		return err
+	}
+	defer closeInbox()
+	it, err := box.Receive(ctx, from, inbox.Delivery{Type: inbox.TypeHandoff, Title: "Contexto de " + from.Name + " (" + packet.Mode + ")",
+		Body: packet.Text(), Project: packet.Project})
+	if err != nil {
+		return err
+	}
+	it, wrapped, err := box.Read(ctx, it.ID)
+	if err != nil {
+		return err
+	}
+	return e.emit(*f.json, mcpserver.InboxReadOut{Item: mcpserver.FromInbox(it), Content: wrapped}, func(w io.Writer) {
+		fmt.Fprintf(w, "Contexto de %s guardado en tu buzón (#%d):\n%s\n", from.Name, it.ID, wrapped)
 	})
 }

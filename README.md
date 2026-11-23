@@ -61,15 +61,18 @@ Instalación y prueba de red paso a paso: [docs/instalacion.md](docs/instalacion
 
 Dentro de Claude Code no hace falta ningún comando: el agente guarda y busca solo.
 
-### Próximamente
+### Pasar contexto entre dispositivos
 
 ```bash
-# Pasar contexto y hablar entre agentes
-posta send pc                           # enviar el parte de relevo a pc
-posta ask pc                            # pedir a pc su último contexto
+posta send pc                           # enviar a pc tu último resumen de sesión (el «parte de relevo»)
+posta send pc --content "Estado: …"     # o un traspaso escrito a mano
+posta ask portatil                      # pedir al portátil su último contexto del proyecto
+posta ask portatil --mode memorias --query compilar   # o sus memorias sobre algo
 ```
 
-En Claude Code bastará con pedirlo con palabras («pásale el contexto a pc», «estate atento al buzón»). La única excepción es **`/confiar pc`**: la escribes tú para permitir que el agente actúe sobre lo que llega de `pc` en esa sesión.
+Lo responde el servicio del otro equipo, **sin despertar a ningún agente**, y solo comparte su memoria propia.
+
+En Claude Code bastará con pedirlo con palabras («pásale el contexto a pc», «pregúntale al portátil qué estaba haciendo»). La única excepción será **`/confiar pc`** (llega con el guardián de seguridad): la escribes tú para permitir que el agente actúe sobre lo que llega de `pc` en esa sesión.
 
 > Implementación propia inspirada en [Engram](https://github.com/Gentleman-Programming/engram) (MIT), no un fork. "Engram" es marca registrada de su autor.
 

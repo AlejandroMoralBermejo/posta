@@ -664,3 +664,60 @@ func TestSessionAddressedConversation(t *testing.T) {
 		t.Fatalf("inbox --text: %q", out)
 	}
 }
+
+func TestHandoffSendAndAskBetweenDevices(t *testing.T) {
+	n := transportfake.NewNetwork()
+	linux := startDevice(t, n, transport.Peer{ID: "n1", Name: "portatil", User: "ana@example.com", Addr: "100.64.0.1"})
+	pc := startDevice(t, n, transport.Peer{ID: "n2", Name: "pc", User: "ana@example.com", Addr: "100.64.0.2"})
+	vps := startDevice(t, n, transport.Peer{ID: "n3", Name: "vps", User: "fran@example.com", Addr: "100.64.0.3"})
+	if _, _, code := linux.run("", "peers", "pair", "pc"); code != 0 {
+		t.Fatal("pair")
+	}
+	if _, _, code := pc.run("", "peers", "accept", "portatil"); code != 0 {
+		t.Fatal("accept")
+	}
+	// En Linux hay trabajo del proyecto: memorias y un resumen de sesión.
+	linux.run("", "mem", "save", "--title", "Compilar con make cross", "--content", "CGO_ENABLED=0", "--type", "config")
+	if _, stderr, code := linux.run("## Objetivo\nterminar M5\n## Siguientes pasos\ncompilar en Windows", "session", "summary", "--content", "-"); code != 0 {
+		t.Fatal(stderr)
+	}
+
+	// pc pide contexto: lo responde el servicio de Linux, sin agentes.
+	out, stderr, code := pc.run("", "ask", "portatil")
+	if code != 0 || !strings.Contains(out, "<posta-externo") || !strings.Contains(out, "compilar en Windows") {
+		t.Fatalf("ask: %d %q %q", code, out, stderr)
+	}
+	var found mcpserver.SearchOut
+	pc.h.json(&found, "mem", "search", "terminar")
+	if len(found.Results) != 1 || found.Results[0].Origin != "portatil" {
+		t.Fatalf("el contexto pedido no quedó como memoria buscable en pc: %+v", found)
+	}
+	out, _, code = pc.run("", "ask", "portatil", "--mode", "memorias", "--query", "make")
+	if code != 0 || !strings.Contains(out, "Compilar con make cross") {
+		t.Fatalf("ask memorias: %d %q", code, out)
+	}
+
+	// Linux envía su último resumen como traspaso (sin --content).
+	if out, stderr, code := linux.run("", "send", "pc"); code != 0 || !strings.Contains(out, "Traspaso de posta entregado") {
+		t.Fatalf("send: %d %q %q", code, out, stderr)
+	}
+	out, _, _ = pc.run("", "inbox", "--text", "terminar M5")
+	if !strings.Contains(out, "Traspaso de posta") || !strings.Contains(out, "de portatil") {
+		t.Fatalf("pc no recibió el traspaso: %q", out)
+	}
+	if out, _, code := linux.run("", "send", "pc", "--content", "Estado: falta probar en macOS", "--title", "Relevo"); code != 0 || !strings.Contains(out, "entregado") {
+		t.Fatalf("send con contenido: %d %q", code, out)
+	}
+
+	// Un dispositivo no emparejado no puede pedir ni enviar.
+	_, stderr, code = vps.run("", "ask", "portatil")
+	if code != errs.ExitDenied || !strings.Contains(stderr, "peer.not_trusted") {
+		t.Fatalf("ask desde no emparejado: %d %q", code, stderr)
+	}
+	if _, _, code := vps.run("", "send", "pc", "--content", "x"); code != errs.ExitDenied {
+		t.Fatalf("send desde no emparejado: %d", code)
+	}
+	if _, _, code := pc.run("", "ask", "portatil", "--project", "vacio"); code != errs.ExitNotFound {
+		t.Fatalf("ask de proyecto sin contexto: %d", code)
+	}
+}
