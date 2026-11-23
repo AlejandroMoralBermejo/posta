@@ -5,6 +5,7 @@ package transporttest
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs"
@@ -92,6 +93,9 @@ func errorCodes(t *testing.T, f Factory) {
 	b := beta(t, p)
 	_, err := p.A.Send(context.Background(), b, transport.Request{Kind: "x.coded.v1"})
 	errstest.AssertCode(t, err, errs.StorageNotFound)
+	if n := strings.Count(err.Error(), errs.StorageNotFound.String()); n != 1 {
+		t.Fatalf("el código aparece %d veces en el error remoto: %q", n, err)
+	}
 	_, err = p.A.Send(context.Background(), b, transport.Request{Kind: "x.plain.v1"})
 	errstest.AssertCode(t, err, errs.TransportRemoteError)
 }

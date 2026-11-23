@@ -158,7 +158,7 @@ func (t *Transport) Resolve(ctx context.Context, name string) (transport.Peer, e
 			return p, nil
 		}
 	}
-	return transport.Peer{}, errs.Newf(errs.TransportPeerNotFound, "%q (dispositivos: tailscale status)", name)
+	return transport.Peer{}, transport.NotFound(peers, name)
 }
 
 func (t *Transport) whoIs(ctx context.Context, remoteAddr string) (transport.Peer, error) {
@@ -207,7 +207,7 @@ func httpStatus(err error) int {
 // contener detalles internos (rutas, datos) que no deben salir del equipo.
 func writeError(w http.ResponseWriter, err error) {
 	code, ok := errs.CodeOf(err)
-	msg := err.Error()
+	msg := transport.RemoteMessage(err)
 	if !ok {
 		code, msg = errs.TransportRemoteError, "error interno del dispositivo remoto"
 		err = errs.New(code, msg)
