@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -8,7 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/untrusted"
+
+	_ "modernc.org/sqlite"
 )
 
 // hookCall construye la entrada de un hook de Claude Code.
@@ -113,6 +117,42 @@ func TestGuardStopsAMaliciousHandoff(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.env["POSTA_DATA_DIR"], "guard.db")); err != nil {
 		t.Fatal(err)
+	}
+
+	// Todo quedó en la auditoría, con la cadena íntegra.
+	out, _, code = h.run("", "audit", "--event", "guardian")
+	if code != 0 {
+		t.Fatalf("audit: %d", code)
+	}
+	for _, want := range []string{"guardian.contaminada.v1", "guardian.decision.v1", `"decision":"deny"`, `"decision":"ask"`, "guardian.confianza.v1"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("la auditoría no contiene %q:\n%s", want, out)
+		}
+	}
+	// La contaminación se registra una vez por origen, no en cada lectura.
+	if n := strings.Count(out, "guardian.contaminada.v1"); n != 1 {
+		t.Errorf("contaminación registrada %d veces", n)
+	}
+	if out, _, code := h.run("", "audit", "verify"); code != 0 || !strings.Contains(out, "íntegro") {
+		t.Fatalf("audit verify: %d %q", code, out)
+	}
+}
+
+func TestAuditDetectsTamperingFromCLI(t *testing.T) {
+	h := newHarness(t)
+	h.env["HOME"] = t.TempDir()
+	_ = h.pre("s", "Bash", map[string]any{"command": `echo x | posta hook claudecode user-prompt`}) // deny → auditado
+	_ = h.pre("s", "Bash", map[string]any{"command": `echo x | posta hook claudecode session-end`})
+	db, err := sql.Open("sqlite", filepath.Join(h.env["POSTA_DATA_DIR"], "audit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`DELETE FROM entries WHERE seq = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := h.run("", "audit", "verify"); code != errs.ExitConflict || !strings.Contains(stderr, "integrity.broken") {
+		t.Fatalf("registro alterado: código %d %q", code, stderr)
 	}
 }
 

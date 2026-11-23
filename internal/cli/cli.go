@@ -30,6 +30,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/events"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/guard"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/memory"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/plugin"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/agent"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/storage"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport"
@@ -37,6 +38,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/mcpserver"
 	"github.com/AlejandroMoralBermejo/posta/internal/migrate/engram"
 	"github.com/AlejandroMoralBermejo/posta/internal/service"
+	"github.com/AlejandroMoralBermejo/posta/plugins/audit"
 	"github.com/AlejandroMoralBermejo/posta/plugins/handoff"
 	"github.com/AlejandroMoralBermejo/posta/plugins/inbox"
 	"github.com/AlejandroMoralBermejo/posta/plugins/peers"
@@ -104,7 +106,7 @@ Comandos:
   session summary --content C|- [--session]
   install   claudecode [--dry-run] [--no-mcp] [--config-dir DIR]
   uninstall claudecode [--dry-run] [--no-mcp] [--config-dir DIR]
-  hook claudecode session-start|session-end   (lo invoca Claude Code)
+  hook claudecode EVENTO          (lo invoca Claude Code: guardián y sesión)
   import engram [--db RUTA] [--dry-run]       importa la memoria de Engram (no la modifica)
   net status                      este dispositivo y los demás de la red (Tailscale)
   net serve  [--port]             igual que daemon, en primer plano
@@ -125,6 +127,8 @@ Comandos:
   peers accept  DISPOSITIVO       aceptar una solicitud
   peers reject  DISPOSITIVO       rechazar una solicitud
   peers revoke  DISPOSITIVO       retirar la confianza (inmediato)
+  audit [--event E] [--since 24h] [--text T] [--limit N]   registro de seguridad
+  audit verify                    comprobar que el registro no se ha alterado
 
 Opciones comunes: --json (salida JSON). "-" en --content lee de la entrada estándar.
 Entorno: POSTA_DATA_DIR, POSTA_PROJECT.
@@ -221,6 +225,8 @@ func run(ctx context.Context, args []string, sys IO) error {
 		return e.send(ctx, rest[1:])
 	case "ask":
 		return e.ask(ctx, rest[1:])
+	case "audit":
+		return e.audit(ctx, rest[1:])
 	}
 	return usageError{fmt.Sprintf("comando desconocido %q", rest[0])}
 }
@@ -715,9 +721,25 @@ func (e *env) runHook(ctx context.Context, args []string) error {
 			return err
 		}
 		defer func() { _ = g.Close() }()
+		before, _, _ := g.Status(ctx, in.SessionID)
+		known := map[string]bool{}
+		for _, o := range before {
+			known[o] = true
+		}
+		var fresh []string
 		for _, o := range origins {
 			if err := g.Taint(ctx, in.SessionID, o); err != nil {
 				return err
+			}
+			if !known[o] {
+				fresh = append(fresh, o)
+			}
+		}
+		if len(fresh) > 0 {
+			bus, closeBus := e.securityBus(e.sys.Err)
+			defer closeBus()
+			for _, o := range fresh {
+				publisher(bus)(ctx, events.GuardianContaminadaV1, map[string]string{"session": in.SessionID, "origin": o, "tool": gi.ToolName})
 			}
 		}
 		return nil
@@ -810,6 +832,12 @@ func (e *env) preToolUse(ctx context.Context, raw []byte) {
 	}
 	defer func() { _ = g.Close() }()
 	verdict = g.Decide(ctx, in.SessionID, claudecode.Classify(gi, e.protectedPaths()))
+	if verdict.Decision != guard.Allow {
+		bus, closeBus := e.securityBus(io.Discard) // la auditoría nunca cambia la decisión
+		defer closeBus()
+		publisher(bus)(ctx, events.GuardianDecisionV1, map[string]string{"session": in.SessionID, "tool": gi.ToolName,
+			"decision": string(verdict.Decision), "reason": verdict.Reason})
+	}
 }
 
 // trustPrompt atiende «/confiar DISPOSITIVO» escrito por el humano.
@@ -827,6 +855,9 @@ func (e *env) trustPrompt(ctx context.Context, session, prompt string) error {
 		if err := g.Trust(ctx, session, device); err != nil {
 			return err
 		}
+		bus, closeBus := e.securityBus(e.sys.Err)
+		defer closeBus()
+		publisher(bus)(ctx, events.GuardianConfianzaV1, map[string]string{"session": session, "origin": device})
 	}
 	tainted, trusted, err := g.Status(ctx, session)
 	if err != nil {
@@ -847,6 +878,109 @@ func listOrNone(s []string) string {
 		return "ninguno"
 	}
 	return strings.Join(s, ", ")
+}
+
+// ---- auditoría -----------------------------------------------------------------
+
+func (e *env) auditPath() (string, error) {
+	dir, err := e.resolveDataDir()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", errs.Wrap(errs.StorageFailure, err, "crear "+dir)
+	}
+	path := filepath.Join(dir, "audit.db")
+	if f, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE, 0o600); err == nil {
+		_ = f.Close()
+	}
+	return path, nil
+}
+
+// securityBus crea un bus con el plugin de auditoría suscrito. Si la
+// auditoría no puede abrirse, el bus funciona igual sin ella (un fallo del
+// plugin no afecta al núcleo) y se avisa en errOut.
+func (e *env) securityBus(errOut io.Writer) (*events.Bus, func()) {
+	bus := events.NewBus(func(sub string, ev events.Event, err error) {
+		fmt.Fprintf(errOut, "posta: %s: %v\n", sub, err)
+	})
+	path, err := e.auditPath()
+	if err != nil {
+		fmt.Fprintf(errOut, "posta: auditoría no disponible: %v\n", err)
+		return bus, func() {}
+	}
+	log, err := audit.Open(path, nil)
+	if err != nil {
+		fmt.Fprintf(errOut, "posta: auditoría no disponible: %v\n", err)
+		return bus, func() {}
+	}
+	reg, err := plugin.NewRegistry(kernel.Version, bus, nil)
+	if err == nil {
+		err = reg.Register(audit.Plugin{Log: log})
+	}
+	if err == nil {
+		err = reg.Start(context.Background())
+	}
+	if err != nil {
+		fmt.Fprintf(errOut, "posta: auditoría no disponible: %v\n", err)
+	}
+	return bus, func() { _ = log.Close() }
+}
+
+// publisher adapta el bus a la forma que usan los servicios.
+func publisher(bus *events.Bus) func(ctx context.Context, name events.Name, payload any) {
+	return func(ctx context.Context, name events.Name, payload any) {
+		_ = bus.Publish(ctx, events.Event{Name: name, At: time.Now().UTC(), Origin: storage.OriginLocal, Payload: payload})
+	}
+}
+
+func (e *env) audit(ctx context.Context, args []string) error {
+	f := newFlags("audit")
+	event := f.String("event", "", "")
+	since := f.Duration("since", 0, "")
+	text := f.String("text", "", "")
+	limit := f.Int("limit", 50, "")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	path, err := e.auditPath()
+	if err != nil {
+		return err
+	}
+	log, err := audit.Open(path, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = log.Close() }()
+	if len(pos) == 1 && pos[0] == "verify" {
+		n, err := log.Verify(ctx)
+		if err != nil {
+			return err
+		}
+		return e.emit(*f.json, map[string]any{"entries": n, "ok": true}, func(w io.Writer) {
+			fmt.Fprintf(w, "Registro de auditoría íntegro: %d entradas, cadena verificada.\n", n)
+		})
+	}
+	if len(pos) > 0 {
+		return usageError{"uso: posta audit [--event E] [--since 24h] [--text T] [--limit N] | posta audit verify"}
+	}
+	flt := audit.Filter{Event: *event, Text: *text, Limit: *limit}
+	if *since > 0 {
+		flt.Since = time.Now().Add(-*since)
+	}
+	entries, err := log.List(ctx, flt)
+	if err != nil {
+		return err
+	}
+	return e.emit(*f.json, entries, func(w io.Writer) {
+		if len(entries) == 0 {
+			fmt.Fprintln(w, "(sin entradas)")
+		}
+		for _, en := range entries {
+			fmt.Fprintf(w, "%4d  %s  %-26s %s\n", en.Seq, en.At.Local().Format("2006-01-02 15:04:05"), en.Event, oneLine(string(en.Payload), 120))
+		}
+	})
 }
 
 // ---- importación ---------------------------------------------------------------
@@ -1021,7 +1155,8 @@ func (e *env) openPeers(tr transport.Transport) (*peers.Service, func(), error) 
 	if err != nil {
 		return nil, nil, err
 	}
-	return peers.New(store, tr), func() { _ = store.Close() }, nil
+	bus, closeBus := e.securityBus(e.sys.Err)
+	return peers.New(store, tr, peers.WithPublisher(publisher(bus))), func() { closeBus(); _ = store.Close() }, nil
 }
 
 var stateLabel = map[string]string{
@@ -1173,9 +1308,8 @@ func (e *env) runDaemon(ctx context.Context, tr transport.Transport, log io.Writ
 		return err
 	}
 	defer closeInbox()
-	bus := events.NewBus(func(sub string, ev events.Event, err error) {
-		fmt.Fprintf(log, "posta: %s: %v\n", sub, err)
-	})
+	bus, closeBus := e.securityBus(log)
+	defer closeBus()
 	return daemon.Run(ctx, daemon.Config{Store: store, Bus: bus, Net: tr, Peers: peerSvc, Inbox: box,
 		Handoff: handoff.NewResponder(store), BootID: boot, Version: kernel.Version, Log: log})
 }
