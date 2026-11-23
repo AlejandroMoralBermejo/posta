@@ -133,6 +133,26 @@ func (s *Store) Get(_ context.Context, id int64) (storage.Observation, error) {
 	return r.obs, nil
 }
 
+func (s *Store) Update(_ context.Context, id int64, p storage.Patch) (storage.Observation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, err := s.live(id)
+	if err != nil {
+		return storage.Observation{}, err
+	}
+	next, textChanged, err := storage.ApplyPatch(r.obs, p)
+	if err != nil {
+		return storage.Observation{}, err
+	}
+	if textChanged {
+		r.revisions = append(r.revisions, storage.Revision{Revision: r.obs.Revision, Title: r.obs.Title, Content: r.obs.Content, At: r.obs.UpdatedAt})
+		next.Revision++
+	}
+	next.UpdatedAt = s.now()
+	r.obs = next
+	return next, nil
+}
+
 func (s *Store) Revisions(_ context.Context, id int64) ([]storage.Revision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

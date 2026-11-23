@@ -11,6 +11,22 @@ Memoria persistente para agentes de programación que permite **pasar contexto e
 - [Documento de diseño](docs/diseno.md) — fuente de verdad.
 - [ADRs](docs/adr/README.md) — decisiones con su porqué.
 
+## Uso
+
+```bash
+posta mem save --title "Cómo compilar en Windows" --content "make cross" --type config --topic build/windows
+posta mem search windows
+posta mem get 1
+posta mem context
+posta session start --agent claude-code
+posta session summary --session <id> --content -   # lee el resumen de stdin
+posta mcp                                           # servidor MCP por stdio para agentes
+```
+
+Herramientas MCP (mismos nombres que Engram, ADR 0015): `mem_save`, `mem_search`, `mem_get_observation`, `mem_update`, `mem_context`, `mem_session_summary`, `mem_session_start`, `mem_session_end`, `mem_current_project`.
+
+Datos: `POSTA_DATA_DIR`, o por defecto `~/.local/share/posta` (Linux), `~/Library/Application Support/posta` (macOS), `%LOCALAPPDATA%\posta` (Windows). Proyecto: remoto `origin` de git, o `POSTA_PROJECT` / `--project`. Códigos de salida: [docs/errores.md](docs/errores.md).
+
 ## Desarrollo
 
 Requisitos: Go 1.26+. Todo se compila con `CGO_ENABLED=0` (sin dependencias de C).

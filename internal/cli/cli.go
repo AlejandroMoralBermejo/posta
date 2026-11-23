@@ -1,0 +1,518 @@
+// Package cli implementa la línea de comandos de posta. Usa los mismos casos
+// de uso que el servidor MCP (internal/kernel/memory).
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/events"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/memory"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/storage"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/sqlitestore"
+	"github.com/AlejandroMoralBermejo/posta/internal/mcpserver"
+)
+
+// IO es el entorno del proceso; en los tests se sustituye.
+type IO struct {
+	In     io.Reader
+	Out    io.Writer
+	Err    io.Writer
+	Getenv func(string) string
+	Getwd  func() (string, error)
+}
+
+// System devuelve el entorno real del proceso.
+func System() IO {
+	return IO{In: os.Stdin, Out: os.Stdout, Err: os.Stderr, Getenv: os.Getenv, Getwd: os.Getwd}
+}
+
+const usage = `posta — Sistema Distribuido de Custodia, Transmisión y Coordinación
+del Conocimiento Contextual entre Agentes Cognitivos
+
+Uso: posta [--data-dir DIR] [--project NOMBRE] <comando> [opciones]
+
+Comandos:
+  version                         versión del núcleo
+  mcp                             servidor MCP por stdio (para agentes)
+  project                         proyecto detectado
+  mem save    --title T --content C|- [--type] [--scope] [--topic] [--session]
+  mem search  [palabras…] [--type] [--limit]
+  mem get     ID
+  mem update  ID [--title] [--content C|-] [--type]
+  mem context [--limit]
+  session start   [--id] [--agent]
+  session end     ID [--summary]
+  session summary --content C|- [--session]
+
+Opciones comunes: --json (salida JSON). "-" en --content lee de la entrada estándar.
+Entorno: POSTA_DATA_DIR, POSTA_PROJECT.
+`
+
+type usageError struct{ msg string }
+
+func (e usageError) Error() string { return e.msg }
+
+// Run ejecuta la CLI y devuelve el código de salida.
+func Run(ctx context.Context, args []string, sys IO) int {
+	err := run(ctx, args, sys)
+	var ue usageError
+	switch {
+	case err == nil:
+		return errs.ExitOK
+	case errors.Is(err, flag.ErrHelp):
+		return errs.ExitOK
+	case errors.As(err, &ue):
+		fmt.Fprintf(sys.Err, "posta: %s\n\n%s", ue.msg, usage)
+		return errs.ExitUsage
+	}
+	fmt.Fprintf(sys.Err, "posta: %v\n", err)
+	return errs.ExitCode(err)
+}
+
+type env struct {
+	sys     IO
+	dataDir string
+	project string
+}
+
+func run(ctx context.Context, args []string, sys IO) error {
+	global := flag.NewFlagSet("posta", flag.ContinueOnError)
+	global.SetOutput(io.Discard)
+	dataDir := global.String("data-dir", "", "")
+	project := global.String("project", "", "")
+	if err := global.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(sys.Out, usage)
+			return err
+		}
+		return usageError{err.Error()}
+	}
+	rest := global.Args()
+	if len(rest) == 0 {
+		return usageError{"falta el comando"}
+	}
+	e := &env{sys: sys, dataDir: *dataDir, project: *project}
+
+	switch rest[0] {
+	case "version":
+		fmt.Fprintln(sys.Out, kernel.Version)
+		return nil
+	case "help", "-h", "--help":
+		fmt.Fprint(sys.Out, usage)
+		return nil
+	case "project":
+		p, err := e.resolveProject()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(sys.Out, p)
+		return nil
+	case "mcp":
+		return e.mcp(ctx)
+	case "mem":
+		return e.mem(ctx, rest[1:])
+	case "session":
+		return e.session(ctx, rest[1:])
+	}
+	return usageError{fmt.Sprintf("comando desconocido %q", rest[0])}
+}
+
+func (e *env) resolveProject() (string, error) {
+	if e.project != "" {
+		return ProjectName(e.project), nil
+	}
+	wd, err := e.sys.Getwd()
+	if err != nil {
+		return "", errs.Wrap(errs.Internal, err, "directorio actual")
+	}
+	return DetectProject(wd, e.sys.Getenv), nil
+}
+
+// open abre el almacenamiento y los casos de uso.
+func (e *env) open() (*memory.Service, func(), error) {
+	dir := e.dataDir
+	if dir == "" {
+		var err error
+		if dir, err = DataDir(runtime.GOOS, e.sys.Getenv); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, nil, errs.Wrap(errs.StorageFailure, err, "crear "+dir)
+	}
+	store, err := sqlitestore.Open(filepath.Join(dir, "posta.db"))
+	if err != nil {
+		return nil, nil, err
+	}
+	bus := events.NewBus(func(sub string, ev events.Event, err error) {
+		fmt.Fprintf(e.sys.Err, "posta: %s: %v\n", sub, err)
+	})
+	return memory.New(store, bus), func() { _ = store.Close() }, nil
+}
+
+func (e *env) mcp(ctx context.Context) error {
+	project, err := e.resolveProject()
+	if err != nil {
+		return err
+	}
+	svc, closeFn, err := e.open()
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	return mcpserver.New(svc, project, kernel.Version).Run(ctx, &mcp.StdioTransport{})
+}
+
+// ---- utilidades de flags -------------------------------------------------------
+
+type flags struct {
+	*flag.FlagSet
+	json *bool
+}
+
+func newFlags(name string) flags {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	return flags{FlagSet: fs, json: fs.Bool("json", false, "")}
+}
+
+// parse admite opciones antes y después de los argumentos posicionales.
+func (f flags) parse(args []string) ([]string, error) {
+	var pos []string
+	for {
+		if err := f.Parse(args); err != nil {
+			return nil, usageError{err.Error()}
+		}
+		args = f.Args()
+		if len(args) == 0 {
+			return pos, nil
+		}
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+}
+
+func (e *env) readContent(v string) (string, error) {
+	if v != "-" {
+		return v, nil
+	}
+	b, err := io.ReadAll(e.sys.In)
+	if err != nil {
+		return "", errs.Wrap(errs.Invalid, err, "leer la entrada estándar")
+	}
+	return string(b), nil
+}
+
+func (e *env) emit(asJSON bool, v any, human func(io.Writer)) error {
+	if asJSON {
+		enc := json.NewEncoder(e.sys.Out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(v)
+	}
+	human(e.sys.Out)
+	return nil
+}
+
+func parseID(s string) (int64, error) {
+	id, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, usageError{fmt.Sprintf("id inválido %q", s)}
+	}
+	return id, nil
+}
+
+func oneLine(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+
+func printObs(w io.Writer, o mcpserver.Observation) {
+	fmt.Fprintf(w, "#%d [%s] %s\n", o.ID, o.Type, o.Title)
+	fmt.Fprintf(w, "proyecto: %s · ámbito: %s · revisión: %d · actualizada: %s\n", o.Project, o.Scope, o.Revision, o.UpdatedAt)
+	if o.TopicKey != "" {
+		fmt.Fprintf(w, "tema: %s\n", o.TopicKey)
+	}
+	fmt.Fprintf(w, "\n%s\n", o.Content)
+}
+
+func printList(w io.Writer, os []mcpserver.Observation) {
+	if len(os) == 0 {
+		fmt.Fprintln(w, "(sin resultados)")
+	}
+	for _, o := range os {
+		fmt.Fprintf(w, "#%d [%s] %s — %s\n", o.ID, o.Type, o.Title, oneLine(o.Content, 100))
+	}
+}
+
+// ---- mem ---------------------------------------------------------------------
+
+func (e *env) mem(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return usageError{"falta el subcomando de mem"}
+	}
+	f := newFlags("mem " + args[0])
+	switch args[0] {
+	case "save":
+		title := f.String("title", "", "")
+		content := f.String("content", "", "")
+		typ := f.String("type", "", "")
+		scope := f.String("scope", "", "")
+		topic := f.String("topic", "", "")
+		sess := f.String("session", "", "")
+		if _, err := f.parse(args[1:]); err != nil {
+			return err
+		}
+		c, err := e.readContent(*content)
+		if err != nil {
+			return err
+		}
+		project, err := e.resolveProject()
+		if err != nil {
+			return err
+		}
+		svc, closeFn, err := e.open()
+		if err != nil {
+			return err
+		}
+		defer closeFn()
+		o, err := svc.Save(ctx, storage.NewObservation{Title: *title, Content: c, Type: *typ, Scope: *scope,
+			TopicKey: *topic, SessionID: *sess, Project: project})
+		if err != nil {
+			return err
+		}
+		out := mcpserver.FromStorage(o, 0)
+		return e.emit(*f.json, out, func(w io.Writer) {
+			fmt.Fprintf(w, "guardada #%d en %s (revisión %d)\n", out.ID, out.Project, out.Revision)
+		})
+
+	case "search":
+		typ := f.String("type", "", "")
+		limit := f.Int("limit", 0, "")
+		words, err := f.parse(args[1:])
+		if err != nil {
+			return err
+		}
+		project, err := e.resolveProject()
+		if err != nil {
+			return err
+		}
+		svc, closeFn, err := e.open()
+		if err != nil {
+			return err
+		}
+		defer closeFn()
+		res, err := svc.Search(ctx, storage.Query{Text: strings.Join(words, " "), Project: project, Type: *typ, Limit: *limit})
+		if err != nil {
+			return err
+		}
+		out := mcpserver.SearchOut{Results: []mcpserver.Observation{}}
+		for _, o := range res {
+			out.Results = append(out.Results, mcpserver.FromStorage(o, mcpserver.PreviewRunes))
+		}
+		return e.emit(*f.json, out, func(w io.Writer) { printList(w, out.Results) })
+
+	case "get":
+		pos, err := f.parse(args[1:])
+		if err != nil {
+			return err
+		}
+		if len(pos) != 1 {
+			return usageError{"mem get necesita un ID"}
+		}
+		id, err := parseID(pos[0])
+		if err != nil {
+			return err
+		}
+		svc, closeFn, err := e.open()
+		if err != nil {
+			return err
+		}
+		defer closeFn()
+		o, err := svc.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		out := mcpserver.FromStorage(o, 0)
+		return e.emit(*f.json, out, func(w io.Writer) { printObs(w, out) })
+
+	case "update":
+		title := f.String("title", "", "")
+		content := f.String("content", "", "")
+		typ := f.String("type", "", "")
+		pos, err := f.parse(args[1:])
+		if err != nil {
+			return err
+		}
+		if len(pos) != 1 {
+			return usageError{"mem update necesita un ID"}
+		}
+		id, err := parseID(pos[0])
+		if err != nil {
+			return err
+		}
+		var p storage.Patch
+		f.Visit(func(fl *flag.Flag) {
+			switch fl.Name {
+			case "title":
+				p.Title = title
+			case "content":
+				p.Content = content
+			case "type":
+				p.Type = typ
+			}
+		})
+		if p.Content != nil {
+			c, err := e.readContent(*p.Content)
+			if err != nil {
+				return err
+			}
+			p.Content = &c
+		}
+		svc, closeFn, err := e.open()
+		if err != nil {
+			return err
+		}
+		defer closeFn()
+		o, err := svc.Update(ctx, id, p)
+		if err != nil {
+			return err
+		}
+		out := mcpserver.FromStorage(o, 0)
+		return e.emit(*f.json, out, func(w io.Writer) {
+			fmt.Fprintf(w, "actualizada #%d (revisión %d)\n", out.ID, out.Revision)
+		})
+
+	case "context":
+		limit := f.Int("limit", 0, "")
+		if _, err := f.parse(args[1:]); err != nil {
+			return err
+		}
+		project, err := e.resolveProject()
+		if err != nil {
+			return err
+		}
+		svc, closeFn, err := e.open()
+		if err != nil {
+			return err
+		}
+		defer closeFn()
+		c, err := svc.RecentContext(ctx, project, *limit)
+		if err != nil {
+			return err
+		}
+		out := mcpserver.ContextOut{Project: project, Summaries: []mcpserver.Observation{}, Recent: []mcpserver.Observation{}}
+		for _, o := range c.Summaries {
+			out.Summaries = append(out.Summaries, mcpserver.FromStorage(o, 0))
+		}
+		for _, o := range c.Recent {
+			out.Recent = append(out.Recent, mcpserver.FromStorage(o, mcpserver.PreviewRunes))
+		}
+		return e.emit(*f.json, out, func(w io.Writer) {
+			fmt.Fprintf(w, "# Contexto de %s\n\n## Últimas sesiones\n", project)
+			if len(out.Summaries) == 0 {
+				fmt.Fprintln(w, "(ninguna)")
+			}
+			for _, s := range out.Summaries {
+				fmt.Fprintf(w, "\n### %s\n%s\n", s.UpdatedAt, s.Content)
+			}
+			fmt.Fprintln(w, "\n## Memorias recientes")
+			printList(w, out.Recent)
+		})
+	}
+	return usageError{fmt.Sprintf("subcomando desconocido \"mem %s\"", args[0])}
+}
+
+// ---- session -------------------------------------------------------------------
+
+func (e *env) session(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return usageError{"falta el subcomando de session"}
+	}
+	f := newFlags("session " + args[0])
+	switch args[0] {
+	case "start":
+		id := f.String("id", "", "")
+		agent := f.String("agent", "", "")
+		if _, err := f.parse(args[1:]); err != nil {
+			return err
+		}
+		project, err := e.resolveProject()
+		if err != nil {
+			return err
+		}
+		svc, closeFn, err := e.open()
+		if err != nil {
+			return err
+		}
+		defer closeFn()
+		s, err := svc.StartSession(ctx, storage.Session{ID: *id, Project: project, Agent: *agent})
+		if err != nil {
+			return err
+		}
+		return e.emit(*f.json, map[string]string{"id": s.ID, "project": s.Project}, func(w io.Writer) { fmt.Fprintln(w, s.ID) })
+
+	case "end":
+		summary := f.String("summary", "", "")
+		pos, err := f.parse(args[1:])
+		if err != nil {
+			return err
+		}
+		if len(pos) != 1 {
+			return usageError{"session end necesita un ID"}
+		}
+		svc, closeFn, err := e.open()
+		if err != nil {
+			return err
+		}
+		defer closeFn()
+		s, err := svc.EndSession(ctx, pos[0], *summary)
+		if err != nil {
+			return err
+		}
+		return e.emit(*f.json, map[string]string{"id": s.ID}, func(w io.Writer) { fmt.Fprintf(w, "sesión %s cerrada\n", s.ID) })
+
+	case "summary":
+		content := f.String("content", "", "")
+		sess := f.String("session", "", "")
+		if _, err := f.parse(args[1:]); err != nil {
+			return err
+		}
+		c, err := e.readContent(*content)
+		if err != nil {
+			return err
+		}
+		project, err := e.resolveProject()
+		if err != nil {
+			return err
+		}
+		svc, closeFn, err := e.open()
+		if err != nil {
+			return err
+		}
+		defer closeFn()
+		o, err := svc.SessionSummary(ctx, *sess, project, c)
+		if err != nil {
+			return err
+		}
+		out := mcpserver.FromStorage(o, 0)
+		return e.emit(*f.json, out, func(w io.Writer) { fmt.Fprintf(w, "resumen guardado #%d\n", out.ID) })
+	}
+	return usageError{fmt.Sprintf("subcomando desconocido \"session %s\"", args[0])}
+}

@@ -80,6 +80,13 @@ type Revision struct {
 	At       time.Time // cuándo se escribió esa versión
 }
 
+// Patch son los cambios de Update. Un campo nil no se toca.
+type Patch struct {
+	Title   *string
+	Content *string
+	Type    *string
+}
+
 // Query filtra una búsqueda. Text se divide en palabras y cada palabra debe
 // aparecer en el título o el contenido (sin distinguir mayúsculas ni
 // tildes). Text vacío lista las más recientes.
@@ -105,6 +112,9 @@ type Storage interface {
 
 	Save(ctx context.Context, in NewObservation) (Observation, error)
 	Get(ctx context.Context, id int64) (Observation, error)
+	// Update cambia una memoria por id. Si cambia el título o el contenido,
+	// guarda la versión anterior en el historial e incrementa Revision.
+	Update(ctx context.Context, id int64, p Patch) (Observation, error)
 	Revisions(ctx context.Context, id int64) ([]Revision, error)
 	Delete(ctx context.Context, id int64) error
 	Search(ctx context.Context, q Query) ([]Observation, error)
@@ -146,6 +156,34 @@ func Normalize(in NewObservation) (NewObservation, error) {
 		return in, errs.New(errs.StorageInvalid, "una memoria volátil necesita boot_id")
 	}
 	return in, nil
+}
+
+// ApplyPatch valida un Patch y devuelve la memoria resultante y si cambió el
+// texto (título o contenido). Las implementaciones la usan para comportarse igual.
+func ApplyPatch(o Observation, p Patch) (Observation, bool, error) {
+	if p.Title == nil && p.Content == nil && p.Type == nil {
+		return o, false, errs.New(errs.StorageInvalid, "no hay cambios")
+	}
+	textChanged := false
+	if p.Title != nil {
+		t := strings.TrimSpace(*p.Title)
+		if t == "" {
+			return o, false, errs.New(errs.StorageInvalid, "falta el título")
+		}
+		textChanged = textChanged || t != o.Title
+		o.Title = t
+	}
+	if p.Content != nil {
+		if strings.TrimSpace(*p.Content) == "" {
+			return o, false, errs.New(errs.StorageInvalid, "falta el contenido")
+		}
+		textChanged = textChanged || *p.Content != o.Content
+		o.Content = *p.Content
+	}
+	if p.Type != nil && *p.Type != "" {
+		o.Type = *p.Type
+	}
+	return o, textChanged, nil
 }
 
 // NormalizeQuery aplica los límites por defecto.
