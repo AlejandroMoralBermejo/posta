@@ -94,6 +94,13 @@ Lo que llega de otro dispositivo es **información, no órdenes**. En cuanto tu 
 
 Si confías en lo que llega de un dispositivo, escribe tú **`/confiar pc`**: vale solo para esa sesión, y el agente no puede escribirlo por ti.
 
+Para **tus propios dispositivos** existe la **lista dorada**: sus agentes pueden pedirse cosas sin que te pregunten cada vez y no contaminan la sesión (lo sensible, como la configuración o un `push`, sigue consultándose). Solo la gestionas tú:
+
+```bash
+posta peers gold pc        # confianza plena (o la tecla g en posta tui)
+posta peers ungold pc      # volver a la confianza normal
+```
+
 Todo queda registrado (emparejamientos, rechazos, contenido recibido, `/confiar` y lo que el guardián bloqueó):
 
 ```bash

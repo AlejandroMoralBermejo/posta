@@ -49,6 +49,7 @@ var (
 	ParEmparejadoV1 = def("par.emparejado", 1)
 	ParRevocadoV1   = def("par.revocado", 1)
 	ParRechazadoV1  = def("par.rechazado", 1) // petición de un dispositivo sin confianza
+	ParDoradoV1     = def("par.dorado", 1)    // un par entra o sale de la lista dorada
 	// Guardián de contaminación (capa 3, ADR 0023).
 	GuardianContaminadaV1 = def("guardian.contaminada", 1) // una sesión recibió contenido externo
 	GuardianConfianzaV1   = def("guardian.confianza", 1)   // el humano concedió /confiar

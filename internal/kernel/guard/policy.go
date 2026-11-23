@@ -31,11 +31,25 @@ type Policy struct {
 	OwnReadOnly map[string]bool
 	// TrustWord es el comando con el que el humano concede confianza.
 	TrustWord string
+	// TrustPatterns son comandos que conceden confianza o bajan la seguridad:
+	// en una shell, el agente NUNCA puede ejecutarlos.
+	TrustPatterns []*regexp.Regexp
+}
+
+func matchAny(res []*regexp.Regexp, s string) bool {
+	for _, re := range res {
+		if re.MatchString(s) {
+			return true
+		}
+	}
+	return false
 }
 
 // forgedHook reconoce la invocación de los hooks que conceden confianza o
 // borran la contaminación, de CUALQUIER agente (desde un agente también se
-// podría falsificar el hook de otro). Mencionarlos no es invocarlos.
+// podría falsificar el hook de otro). Mencionarlos no es invocarlos. Los
+// demás comandos que conceden confianza los aporta la composición
+// (Policy.TrustPatterns): el núcleo no conoce los comandos de la CLI.
 var forgedHook = regexp.MustCompile(`hook\s+[a-z0-9_-]+\s+["']?(user-prompt|session-end|trust)\b`)
 
 func normPath(s string) string { return strings.ToLower(strings.ReplaceAll(s, `\`, "/")) }
@@ -46,7 +60,7 @@ func (p Policy) Classify(tool string, input json.RawMessage, protected []string)
 	a := Action{Tool: tool}
 	text := normPath(InputText(input))
 	switch {
-	case p.Shells[tool] && forgedHook.MatchString(text):
+	case p.Shells[tool] && (forgedHook.MatchString(text) || matchAny(p.TrustPatterns, text)):
 		a.TrustCommand = true
 	case p.PromptInjectors[tool] && p.TrustWord != "" && strings.Contains(text, p.TrustWord):
 		a.TrustCommand = true

@@ -480,6 +480,11 @@ func (m Model) peerKey(k string) (tea.Model, tea.Cmd) {
 		return m.ask("¿Revocar la confianza en «"+name+"»? Dejará de poder escribirte al momento.", "Revocar "+name, []string{"peers", "revoke", p.Name})
 	case "p":
 		return m.exec("Ping a "+name, []string{"net", "ping", p.Name})
+	case "g":
+		if p.Gold {
+			return m.ask("¿Quitar a «"+name+"» de la lista dorada? Volverá a preguntarte antes de actuar sobre lo que envíe.", "Quitar "+name+" de la lista dorada", []string{"peers", "ungold", p.Name})
+		}
+		return m.ask("¿Poner a «"+name+"» en la lista dorada? Sus agentes podrán pedir cosas sin que el tuyo te pregunte (salvo lo sensible). Úsalo solo con TUS dispositivos.", "Lista dorada: "+name, []string{"peers", "gold", p.Name})
 	}
 	return m, nil
 }
