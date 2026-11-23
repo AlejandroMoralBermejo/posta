@@ -29,6 +29,8 @@ go env -w GOPRIVATE=github.com/AlejandroMoralBermejo           # una vez por equ
 go install github.com/AlejandroMoralBermejo/posta/cmd/posta@latest && posta setup
 ```
 
+**¿Primera vez? Lee la [guía de uso](docs/guia.md)**: instalar, emparejar, el buzón, la seguridad y qué hacer ante cada error.
+
 `posta setup` configura tus agentes (Claude Code, OpenCode), el servicio y la contraseña. Para actualizar: `posta update` (¿hay versión nueva?) y `posta upgrade` (la instala y lo deja todo apuntando a ella). Windows y más detalles: [docs/instalacion.md](docs/instalacion.md).
 
 ## Uso del día a día
@@ -151,6 +153,9 @@ Un centro de control en la terminal, con seis pestañas: **buzón** (leer, respo
 
 ## Documentación
 
+- [Guía de uso](docs/guia.md) — para usar Posta (empieza aquí).
+- [Prueba de extremo a extremo](docs/prueba-e2e.md) — antes de cada release.
+- [Instalación](docs/instalacion.md) · [Códigos de error](docs/errores.md)
 - [Documento de diseño](docs/diseno.md) — fuente de verdad.
 - [ADRs](docs/adr/README.md) — decisiones con su porqué.
 
