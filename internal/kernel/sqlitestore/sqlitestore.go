@@ -430,6 +430,23 @@ func (s *Store) Search(ctx context.Context, q storage.Query) ([]storage.Observat
 	return out, failure(rows.Err(), "buscar")
 }
 
+func (s *Store) RenameProject(ctx context.Context, from, to string) (int, error) {
+	if err := storage.ValidateRename(from, to); err != nil {
+		return 0, err
+	}
+	var moved int64
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, "UPDATE observations SET project = ? WHERE project = ?", to, from)
+		if err != nil {
+			return err
+		}
+		moved, _ = res.RowsAffected()
+		_, err = tx.ExecContext(ctx, "UPDATE sessions SET project = ? WHERE project = ?", to, from)
+		return err
+	})
+	return int(moved), failure(err, "renombrar proyecto")
+}
+
 func (s *Store) Pin(ctx context.Context, id int64) error {
 	res, err := s.db.ExecContext(ctx, "UPDATE observations SET pinned = 1, volatile = 0 WHERE id = ? AND deleted_at IS NULL", id)
 	if err != nil {

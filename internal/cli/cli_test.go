@@ -227,3 +227,27 @@ func TestDataFileIsPrivate(t *testing.T) {
 		t.Fatalf("permisos de posta.db = %o, se esperaba 600", perm)
 	}
 }
+
+func TestProjectRenameFromCLI(t *testing.T) {
+	h := newHarness(t)
+	h.env["POSTA_PROJECT"] = "engram-mejorado"
+	if _, stderr, code := h.run("", "mem", "save", "--title", "vieja", "--content", "c"); code != 0 {
+		t.Fatal(stderr)
+	}
+	out, stderr, code := h.run("", "project", "rename", "Engram-mejorado", "posta")
+	if code != 0 || !strings.Contains(out, "1 memorias") {
+		t.Fatalf("rename: %d %q %q", code, out, stderr)
+	}
+	h.env["POSTA_PROJECT"] = "posta"
+	var found mcpserver.SearchOut
+	h.json(&found, "mem", "search", "vieja")
+	if len(found.Results) != 1 {
+		t.Fatalf("la memoria no está en el proyecto nuevo: %+v", found)
+	}
+	if _, _, code := h.run("", "project", "rename", "solo-uno"); code != errs.ExitUsage {
+		t.Fatalf("rename sin destino: código %d", code)
+	}
+	if _, _, code := h.run("", "project", "rename", "a", "A"); code != errs.ExitInvalid {
+		t.Fatalf("rename al mismo nombre: código %d", code)
+	}
+}

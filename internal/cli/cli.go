@@ -68,6 +68,7 @@ Comandos:
   version                         versión del núcleo
   mcp                             servidor MCP por stdio (para agentes)
   project                         proyecto detectado
+  project rename DESDE HACIA      reasigna (o fusiona) las memorias de un proyecto
   mem save    --title T --content C|- [--type] [--scope] [--topic] [--session]
   mem search  [palabras…] [--type] [--limit]
   mem get     ID
@@ -138,6 +139,9 @@ func run(ctx context.Context, args []string, sys IO) error {
 		fmt.Fprint(sys.Out, usage)
 		return nil
 	case "project":
+		if len(rest) > 1 {
+			return e.projectRename(ctx, rest[1:])
+		}
 		p, err := e.resolveProject()
 		if err != nil {
 			return err
@@ -697,5 +701,32 @@ func (e *env) importCmd(ctx context.Context, args []string) error {
 		fmt.Fprintf(w, "  versiones anteriores: %d\n", rep.Revisions)
 		fmt.Fprintf(w, "  completadas: %d títulos vacíos, %d contenidos vacíos\n", rep.FixedTitles, rep.FixedContents)
 		fmt.Fprintf(w, "  archivados en %s: %d relaciones, %d prompts\n", filepath.Join(dir, "engram-archive"), rep.Relations, rep.Prompts)
+	})
+}
+
+func (e *env) projectRename(ctx context.Context, args []string) error {
+	if args[0] != "rename" {
+		return usageError{fmt.Sprintf("subcomando desconocido \"project %s\"", args[0])}
+	}
+	f := newFlags("project rename")
+	pos, err := f.parse(args[1:])
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return usageError{"project rename necesita DESDE y HACIA"}
+	}
+	from, to := ProjectName(pos[0]), ProjectName(pos[1])
+	svc, closeFn, err := e.open()
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	n, err := svc.RenameProject(ctx, from, to)
+	if err != nil {
+		return err
+	}
+	return e.emit(*f.json, map[string]any{"from": from, "to": to, "moved": n}, func(w io.Writer) {
+		fmt.Fprintf(w, "%d memorias de %q ahora están en %q\n", n, from, to)
 	})
 }

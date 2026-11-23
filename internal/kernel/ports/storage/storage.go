@@ -119,6 +119,10 @@ type Storage interface {
 	Delete(ctx context.Context, id int64) error
 	Search(ctx context.Context, q Query) ([]Observation, error)
 
+	// RenameProject reasigna todas las memorias y sesiones de un proyecto a
+	// otro (si el destino existe, se fusionan) y devuelve cuántas memorias movió.
+	RenameProject(ctx context.Context, from, to string) (int, error)
+
 	// Pin convierte una memoria recibida en permanente.
 	Pin(ctx context.Context, id int64) error
 	// PurgeVolatile borra las memorias volátiles no fijadas de arranques
@@ -201,6 +205,17 @@ func ApplyPatch(o Observation, p Patch) (Observation, bool, error) {
 		o.Type = *p.Type
 	}
 	return o, textChanged, nil
+}
+
+// ValidateRename comprueba los nombres de RenameProject.
+func ValidateRename(from, to string) error {
+	if strings.TrimSpace(from) == "" || strings.TrimSpace(to) == "" {
+		return errs.New(errs.StorageInvalid, "faltan los nombres de proyecto")
+	}
+	if from == to {
+		return errs.New(errs.StorageInvalid, "el proyecto de origen y el de destino son el mismo")
+	}
+	return nil
 }
 
 // NormalizeQuery aplica los límites por defecto.

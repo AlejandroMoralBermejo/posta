@@ -74,6 +74,11 @@ func (s *Service) Update(ctx context.Context, id int64, p storage.Patch) (storag
 	return o, nil
 }
 
+// RenameProject reasigna (o fusiona) un proyecto.
+func (s *Service) RenameProject(ctx context.Context, from, to string) (int, error) {
+	return s.store.RenameProject(ctx, from, to)
+}
+
 // Get devuelve una memoria.
 func (s *Service) Get(ctx context.Context, id int64) (storage.Observation, error) {
 	return s.store.Get(ctx, id)
