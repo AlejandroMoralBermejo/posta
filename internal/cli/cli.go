@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/events"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/guard"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/memory"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/agent"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/storage"
@@ -686,11 +688,46 @@ func (e *env) hook(ctx context.Context, args []string) {
 
 func (e *env) runHook(ctx context.Context, args []string) error {
 	if len(args) != 2 || args[0] != "claudecode" {
-		return usageError{"uso: posta hook claudecode session-start|session-end"}
+		return usageError{"uso: posta hook claudecode session-start|session-end|pre-tool-use|post-tool-use|user-prompt"}
 	}
-	in, err := claudecode.ParseHookInput(e.sys.In)
+	raw, err := io.ReadAll(io.LimitReader(e.sys.In, 64<<20))
+	if err != nil {
+		return errs.Wrap(errs.Invalid, err, "entrada del hook")
+	}
+	if args[1] == "pre-tool-use" {
+		e.preToolUse(ctx, raw) // nunca falla: ante cualquier error, pide aprobación
+		return nil
+	}
+	in, err := claudecode.ParseHookInput(bytes.NewReader(raw))
 	if err != nil {
 		return err
+	}
+	var gi claudecode.GuardInput
+	_ = json.Unmarshal(raw, &gi)
+	switch args[1] {
+	case "post-tool-use":
+		origins := claudecode.Taints(gi.ToolResponse)
+		if len(origins) == 0 {
+			return nil
+		}
+		g, err := e.openGuard()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = g.Close() }()
+		for _, o := range origins {
+			if err := g.Taint(ctx, in.SessionID, o); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "user-prompt":
+		return e.trustPrompt(ctx, in.SessionID, gi.Prompt)
+	case "session-end":
+		if g, err := e.openGuard(); err == nil {
+			_ = g.Clear(ctx, in.SessionID) // la confianza caduca con la sesión
+			_ = g.Close()
+		}
 	}
 	project := e.project
 	if project == "" {
@@ -718,6 +755,96 @@ func (e *env) runHook(ctx context.Context, args []string) error {
 		return claudecode.SessionEnd(ctx, svc, in)
 	}
 	return usageError{"evento de hook desconocido: " + args[1]}
+}
+
+// ---- guardián ------------------------------------------------------------------
+
+func (e *env) openGuard() (*guard.Guard, error) {
+	dir, err := e.resolveDataDir()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, errs.Wrap(errs.StorageFailure, err, "crear "+dir)
+	}
+	path := filepath.Join(dir, "guard.db")
+	if f, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE, 0o600); err == nil {
+		_ = f.Close()
+	}
+	return guard.Open(path, nil)
+}
+
+// protectedPaths son las rutas que una sesión contaminada no puede tocar:
+// la configuración de Claude Code (de donde salen los hooks), el comando
+// /confiar y los datos de Posta (estado del guardián incluido).
+func (e *env) protectedPaths() []string {
+	out := []string{"/.claude/settings"}
+	if p, err := e.installer().SettingsPath(agent.InstallOptions{}); err == nil {
+		dir := filepath.Dir(p)
+		out = append(out, filepath.Join(dir, "settings"), filepath.Join(dir, "commands", claudecode.TrustCommandName+".md"))
+	}
+	if dir, err := e.resolveDataDir(); err == nil {
+		out = append(out, dir)
+	}
+	return out
+}
+
+// preToolUse decide sobre una herramienta. Fallo cerrado: si algo falla,
+// pide aprobación al humano.
+func (e *env) preToolUse(ctx context.Context, raw []byte) {
+	verdict := guard.Verdict{Decision: guard.Ask, Reason: "Posta: el guardián no pudo evaluar esta acción; por seguridad se pide aprobación"}
+	defer func() { _ = claudecode.WritePreToolUse(e.sys.Out, verdict) }()
+	in, err := claudecode.ParseHookInput(bytes.NewReader(raw))
+	if err != nil {
+		return
+	}
+	var gi claudecode.GuardInput
+	if json.Unmarshal(raw, &gi) != nil {
+		return
+	}
+	g, err := e.openGuard()
+	if err != nil {
+		return
+	}
+	defer func() { _ = g.Close() }()
+	verdict = g.Decide(ctx, in.SessionID, claudecode.Classify(gi, e.protectedPaths()))
+}
+
+// trustPrompt atiende «/confiar DISPOSITIVO» escrito por el humano.
+func (e *env) trustPrompt(ctx context.Context, session, prompt string) error {
+	device, ok := claudecode.TrustPrompt(prompt)
+	if !ok {
+		return nil
+	}
+	g, err := e.openGuard()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = g.Close() }()
+	if device != "" {
+		if err := g.Trust(ctx, session, device); err != nil {
+			return err
+		}
+	}
+	tainted, trusted, err := g.Status(ctx, session)
+	if err != nil {
+		return err
+	}
+	var msg string
+	if device != "" {
+		msg = fmt.Sprintf("Posta: el usuario confía en «%s» durante esta sesión. Las acciones derivadas de su contenido ya no pedirán aprobación (salvo tocar la configuración de Posta o de Claude Code).", device)
+	} else {
+		msg = "Posta: uso /confiar DISPOSITIVO."
+	}
+	msg += fmt.Sprintf(" Contenido externo recibido en esta sesión de: %s. Confianza concedida a: %s.", listOrNone(tainted), listOrNone(trusted))
+	return claudecode.WritePromptContext(e.sys.Out, msg)
+}
+
+func listOrNone(s []string) string {
+	if len(s) == 0 {
+		return "ninguno"
+	}
+	return strings.Join(s, ", ")
 }
 
 // ---- importación ---------------------------------------------------------------

@@ -27,6 +27,9 @@ const hookMarker = " hook claudecode "
 var hookEvents = []struct{ event, sub string }{
 	{"SessionStart", "session-start"},
 	{"SessionEnd", "session-end"},
+	{"PreToolUse", "pre-tool-use"},   // guardián: decide antes de cada herramienta
+	{"PostToolUse", "post-tool-use"}, // guardián: detecta contenido externo
+	{"UserPromptSubmit", "user-prompt"},
 }
 
 // Registrar registra el servidor MCP en Claude Code.
@@ -111,6 +114,18 @@ func (i Installer) Install(ctx context.Context, opts agent.InstallOptions) (agen
 	if err != nil {
 		return rep, err
 	}
+	cmd := trustCommandPath(path)
+	if cur, _ := os.ReadFile(cmd); string(cur) != TrustCommandFile {
+		rep.Changes = append(rep.Changes, cmd+": comando /"+TrustCommandName)
+		if !opts.DryRun {
+			if err := os.MkdirAll(filepath.Dir(cmd), 0o700); err != nil {
+				return rep, errs.Wrap(errs.Internal, err, "crear directorio de comandos")
+			}
+			if err := os.WriteFile(cmd, []byte(TrustCommandFile), 0o600); err != nil {
+				return rep, errs.Wrap(errs.Internal, err, "escribir "+cmd)
+			}
+		}
+	}
 	if opts.SkipMCP {
 		rep.Notes = append(rep.Notes, "servidor MCP no registrado (--no-mcp)")
 		return rep, nil
@@ -133,8 +148,17 @@ func (i Installer) Uninstall(ctx context.Context, opts agent.InstallOptions) (ag
 		return agent.Report{}, err
 	}
 	rep, err := i.editSettings(path, opts.DryRun, removeHooks)
-	if err != nil || opts.SkipMCP {
+	if err != nil {
 		return rep, err
+	}
+	if cmd := trustCommandPath(path); fileExists(cmd) {
+		rep.Changes = append(rep.Changes, cmd+": eliminado")
+		if !opts.DryRun {
+			_ = os.Remove(cmd)
+		}
+	}
+	if opts.SkipMCP {
+		return rep, nil
 	}
 	if opts.DryRun {
 		rep.Changes = append(rep.Changes, "claude mcp remove --scope user "+ServerName)
@@ -240,12 +264,23 @@ func setHooks(settings map[string]any, binary string) {
 	}
 	for _, he := range hookEvents {
 		groups, _ := hooks[he.event].([]any)
-		hooks[he.event] = append(groups, map[string]any{
-			"hooks": []any{map[string]any{
-				"type":    "command",
-				"command": HookCommand(binary, he.sub),
-				"timeout": float64(10),
-			}},
-		})
+		h := map[string]any{
+			"type":    "command",
+			"command": HookCommand(binary, he.sub),
+			"timeout": float64(10),
+		}
+		if he.event == "PreToolUse" {
+			h["onFailure"] = "block" // fallo cerrado: si el guardián no responde, no se ejecuta
+		}
+		hooks[he.event] = append(groups, map[string]any{"hooks": []any{h}})
 	}
+}
+
+func trustCommandPath(settings string) string {
+	return filepath.Join(filepath.Dir(settings), "commands", TrustCommandName+".md")
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }

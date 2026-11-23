@@ -65,6 +65,9 @@ func SessionEnd(ctx context.Context, svc *memory.Service, in HookInput) error {
 
 // FormatContext es el texto que recibe el agente al empezar la sesión.
 func FormatContext(project, sessionID string, c memory.Context) string {
+	// Lo recibido de otros dispositivos no entra en el contexto inicial: solo
+	// se ve, envuelto, al pedirlo (buzón o búsqueda).
+	c.Summaries, c.Recent = ownOnly(c.Summaries), ownOnly(c.Recent)
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Posta — memoria de «%s»\n\n", project)
 	fmt.Fprintf(&b, "Tu id de agente (sesión): %s\n", sessionID)
@@ -86,4 +89,14 @@ func FormatContext(project, sessionID string, c memory.Context) string {
 		b.WriteString("\n(Aún no hay memorias de este proyecto.)\n")
 	}
 	return b.String()
+}
+
+func ownOnly(os []storage.Observation) []storage.Observation {
+	out := os[:0:0]
+	for _, o := range os {
+		if o.Origin == "" || o.Origin == storage.OriginLocal {
+			out = append(out, o)
+		}
+	}
+	return out
 }

@@ -28,6 +28,7 @@ Cada decisión de diseño relevante tiene un ADR. Un ADR **nunca se borra**: si 
 | [0020](0020-mensajes-y-escucha.md) | Mensajes entre agentes y modo escucha | accepted |
 | [0021](0021-mensajes-entre-sesiones.md) | Mensajes dirigidos a sesiones de agente | accepted |
 | [0022](0022-traspasos.md) | Traspasos: enviar y pedir contexto | accepted |
+| [0023](0023-guardian-de-contaminacion.md) | Guardián de contaminación y /confiar | accepted |
 
 ## Plantilla
 

@@ -72,7 +72,17 @@ posta ask portatil --mode memorias --query compilar   # o sus memorias sobre alg
 
 Lo responde el servicio del otro equipo, **sin despertar a ningún agente**, y solo comparte su memoria propia.
 
-En Claude Code bastará con pedirlo con palabras («pásale el contexto a pc», «pregúntale al portátil qué estaba haciendo»). La única excepción será **`/confiar pc`** (llega con el guardián de seguridad): la escribes tú para permitir que el agente actúe sobre lo que llega de `pc` en esa sesión.
+En Claude Code basta con pedirlo con palabras («pásale el contexto a pc», «pregúntale al portátil qué estaba haciendo»).
+
+### El guardián
+
+Lo que llega de otro dispositivo es **información, no órdenes**. En cuanto tu agente lee algo recibido, Posta marca la sesión. A partir de ahí:
+
+- leer y buscar sigue igual;
+- **cualquier otra acción te pide aprobación** (comandos, editar archivos, enviar mensajes);
+- tocar la configuración de Claude Code o de Posta queda **bloqueado**.
+
+Si confías en lo que llega de un dispositivo, escribe tú **`/confiar pc`**: vale solo para esa sesión, y el agente no puede escribirlo por ti.
 
 > Implementación propia inspirada en [Engram](https://github.com/Gentleman-Programming/engram) (MIT), no un fork. "Engram" es marca registrada de su autor.
 

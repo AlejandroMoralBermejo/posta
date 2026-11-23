@@ -1,0 +1,199 @@
+package claudecode
+
+import (
+	"encoding/json"
+	"io"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/guard"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/untrusted"
+)
+
+// Herramientas de Claude Code que no modifican nada ni envían nada fuera.
+// Lista EXPLÍCITA: lo que no está aquí pide aprobación en una sesión
+// contaminada. Bash nunca es de solo lectura: no se puede saber qué hará un
+// comando sin ejecutarlo (`rg --pre`, `find -exec`, `git diff --ext-diff`…).
+var readOnlyTools = map[string]bool{
+	"Read": true, "Glob": true, "Grep": true, "LS": true, "NotebookRead": true,
+	"TodoWrite": true, "ToolSearch": true, "AskUserQuestion": true,
+	"BashOutput": true, "TaskOutput": true, "TaskList": true, "TaskGet": true,
+	"ExitPlanMode": true, "EnterPlanMode": true,
+}
+
+// Herramientas de Posta (MCP) de solo lectura.
+var readOnlyPosta = map[string]bool{
+	"mem_search": true, "mem_get_observation": true, "mem_context": true, "mem_current_project": true,
+	"inbox_list": true, "inbox_read": true, "inbox_wait": true,
+}
+
+// Herramientas que pueden hacer llegar un mensaje a la conversación como si
+// fuera del usuario, con el texto exacto que elija el agente (tareas
+// programadas, mensajes entre sesiones, invocar comandos). Con ellas podría
+// escribirse un «/confiar» a sí mismo. (Los informes de subagentes también
+// llegan como mensaje, pero con su propio marco: nunca son «/confiar X»
+// exacto, que es lo único que acepta el hook.)
+var promptInjectors = map[string]bool{
+	"CronCreate": true, "ScheduleWakeup": true, "SendMessage": true, "RemoteTrigger": true,
+	"Skill": true, "SlashCommand": true,
+}
+
+// Herramientas que ejecutan comandos.
+var shells = map[string]bool{"Bash": true, "PowerShell": true}
+
+// TrustCommandName es el comando con el que el humano concede confianza.
+const TrustCommandName = "confiar"
+
+// GuardInput es la parte de la entrada de un hook que usa el guardián.
+type GuardInput struct {
+	ToolName     string          `json:"tool_name"`
+	ToolInput    json.RawMessage `json:"tool_input"`
+	ToolResponse json.RawMessage `json:"tool_response"`
+	Prompt       string          `json:"prompt"`
+}
+
+// postaTool devuelve el nombre de una herramienta MCP de Posta
+// (mcp__posta__x o mcp__plugin_…_posta__x) o "".
+func postaTool(name string) string {
+	parts := strings.SplitN(name, "__", 3)
+	if len(parts) != 3 || parts[0] != "mcp" {
+		return ""
+	}
+	if parts[1] == ServerName || strings.HasSuffix(parts[1], "_"+ServerName) {
+		return parts[2]
+	}
+	return ""
+}
+
+func normPath(s string) string { return strings.ToLower(strings.ReplaceAll(s, `\`, "/")) }
+
+// Classify traduce una llamada a herramienta de Claude Code en una acción
+// para el guardián. protected son rutas (directorios o archivos) que una
+// sesión contaminada no puede tocar: la configuración de Claude Code, el
+// comando /confiar y los datos de Posta.
+func Classify(in GuardInput, protected []string) guard.Action {
+	a := guard.Action{Tool: in.ToolName}
+	input := normPath(inputText(in.ToolInput))
+	switch {
+	case shells[in.ToolName] && strings.Contains(input, strings.TrimSpace(hookMarker)):
+		// Ejecutar a mano un hook de Posta es la forma de falsificar un /confiar.
+		a.TrustCommand = true
+	case promptInjectors[in.ToolName] && strings.Contains(input, TrustCommandName):
+		a.TrustCommand = true
+	}
+	for _, p := range protected {
+		if p = normPath(strings.TrimSpace(p)); p != "" && strings.Contains(input, p) {
+			a.ProtectedTarget, a.ProtectedSummary = true, p
+			break
+		}
+	}
+	if t := postaTool(in.ToolName); t != "" {
+		a.ReadOnly = readOnlyPosta[t]
+	} else {
+		a.ReadOnly = readOnlyTools[in.ToolName]
+	}
+	return a
+}
+
+// inputText junta los textos de la entrada de una herramienta (ya
+// decodificados: sin los escapes de JSON).
+func inputText(raw json.RawMessage) string {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return string(raw)
+	}
+	var b strings.Builder
+	walkStrings(v, func(s string) { b.WriteString(s); b.WriteByte('\n') })
+	return b.String()
+}
+
+// openingTag reconoce la etiqueta de apertura del envoltorio de contenido
+// externo. Dentro del contenido la etiqueta está neutralizada, así que lo
+// que encaja aquí lo puso Posta (o, como mucho, contamina de más: seguro).
+var openingTag = regexp.MustCompile(`<` + regexp.QuoteMeta(untrusted.Tag) + `\s[^>]*?origen="([^"]*)"`)
+
+// Taints devuelve los dispositivos de origen del contenido externo que
+// aparece en la respuesta de una herramienta.
+func Taints(response json.RawMessage) []string {
+	var v any
+	if json.Unmarshal(response, &v) != nil {
+		v = string(response)
+	}
+	set := map[string]bool{}
+	walkStrings(v, func(s string) {
+		for _, m := range openingTag.FindAllStringSubmatch(s, -1) {
+			if o := strings.TrimSpace(m[1]); o != "" {
+				set[strings.ToLower(o)] = true
+			}
+		}
+	})
+	out := make([]string, 0, len(set))
+	for o := range set {
+		out = append(out, o)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func walkStrings(v any, f func(string)) {
+	switch x := v.(type) {
+	case string:
+		f(x)
+	case []any:
+		for _, e := range x {
+			walkStrings(e, f)
+		}
+	case map[string]any:
+		for _, e := range x {
+			walkStrings(e, f)
+		}
+	}
+}
+
+var trustPrompt = regexp.MustCompile(`^/` + TrustCommandName + `(?:\s+(\S+))?\s*$`)
+
+// TrustPrompt reconoce «/confiar DISPOSITIVO» escrito por el humano. ok es
+// true si el mensaje es el comando (device puede venir vacío).
+func TrustPrompt(prompt string) (device string, ok bool) {
+	m := trustPrompt.FindStringSubmatch(strings.TrimSpace(prompt))
+	if m == nil {
+		return "", false
+	}
+	return strings.ToLower(m[1]), true
+}
+
+// WritePreToolUse escribe la decisión para Claude Code. Allow no escribe
+// NADA: así se aplican los permisos normales del usuario (responder «allow»
+// los saltaría).
+func WritePreToolUse(w io.Writer, v guard.Verdict) error {
+	if v.Decision == guard.Allow {
+		return nil
+	}
+	return json.NewEncoder(w).Encode(map[string]any{"hookSpecificOutput": map[string]any{
+		"hookEventName":            "PreToolUse",
+		"permissionDecision":       string(v.Decision),
+		"permissionDecisionReason": v.Reason,
+	}})
+}
+
+// WritePromptContext añade contexto a la conversación desde UserPromptSubmit.
+func WritePromptContext(w io.Writer, text string) error {
+	return json.NewEncoder(w).Encode(map[string]any{"hookSpecificOutput": map[string]any{
+		"hookEventName":     "UserPromptSubmit",
+		"additionalContext": text,
+	}})
+}
+
+// TrustCommandFile es el comando /confiar de Claude Code. Existe para que
+// Claude Code lo acepte (un comando desconocido no llega a los hooks); el
+// trabajo lo hace el hook UserPromptSubmit, que ve el texto tal como lo
+// escribió el humano. El modelo no puede invocarlo.
+const TrustCommandFile = `---
+description: Posta — confiar en un dispositivo durante esta sesión
+argument-hint: DISPOSITIVO
+disable-model-invocation: true
+---
+El usuario ha escrito «/confiar $ARGUMENTS». Posta ya lo ha registrado mediante su hook; no ejecutes nada.
+Responde en una línea con lo que indique el contexto de Posta para este mensaje.
+`
