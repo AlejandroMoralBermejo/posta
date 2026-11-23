@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-const module = "github.com/AlejandroMoralBermejo/Engram-mejorado"
+const module = "github.com/AlejandroMoralBermejo/posta"
 
 // repoRoot devuelve la raíz del módulo (donde está go.mod).
 func repoRoot(t *testing.T) string {
@@ -80,10 +80,10 @@ func TestImportRulesDetectViolations(t *testing.T) {
 		{"plugin importa adaptador", Package{ImportPath: m + "/plugins/inbox", XTestImports: []string{m + "/adapters/claudecode"}}, []string{CodePluginImportsAdapter}},
 		{"adaptador importa plugin", Package{ImportPath: m + "/adapters/claudecode", Imports: []string{m + "/plugins/peers"}}, []string{CodeAdapterImportsPlugin}},
 		{"adaptador importa otro adaptador", Package{ImportPath: m + "/adapters/codex", Imports: []string{m + "/adapters/claudecode"}}, []string{CodeAdapterImportsAdapter}},
-		{"plugin importa cmd", Package{ImportPath: m + "/plugins/audit", Imports: []string{m + "/cmd/app"}}, []string{CodeImportsCmd}},
+		{"plugin importa cmd", Package{ImportPath: m + "/plugins/audit", Imports: []string{m + "/cmd/posta"}}, []string{CodeImportsCmd}},
 		{"plugin importa su propio subpaquete", Package{ImportPath: m + "/plugins/inbox", Imports: []string{m + "/plugins/inbox/store"}}, nil},
 		{"plugin importa puertos del núcleo", Package{ImportPath: m + "/plugins/inbox", Imports: []string{m + "/internal/kernel/ports/storage"}}, nil},
-		{"cmd importa todo", Package{ImportPath: m + "/cmd/app", Imports: []string{m + "/plugins/inbox", m + "/adapters/claudecode", m + "/internal/kernel"}}, nil},
+		{"cmd importa todo", Package{ImportPath: m + "/cmd/posta", Imports: []string{m + "/plugins/inbox", m + "/adapters/claudecode", m + "/internal/kernel"}}, nil},
 		{"dependencia externa", Package{ImportPath: m + "/internal/kernel", Imports: []string{"database/sql", "modernc.org/sqlite"}}, nil},
 	}
 	for _, tc := range cases {

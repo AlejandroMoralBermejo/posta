@@ -1,3 +1,3 @@
-module github.com/AlejandroMoralBermejo/Engram-mejorado
+module github.com/AlejandroMoralBermejo/posta
 
 go 1.26
