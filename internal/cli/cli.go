@@ -1670,11 +1670,22 @@ func (e *env) configCmd(ctx context.Context, args []string) error {
 
 // tuiSource lee el estado para el panel. Solo lectura.
 type tuiSource struct {
-	box   *inbox.Service
-	peers *peers.Service
-	log   *audit.Log
-	env   *env
+	box    *inbox.Service
+	peers  *peers.Service
+	log    *audit.Log
+	env    *env
+	status *statusCache
 }
+
+// statusCache guarda el estado del servicio para el panel: comprobarlo hace
+// un ping por la red, así que no se repite en cada recarga (cada 3 s).
+type statusCache struct {
+	at  time.Time
+	val string
+}
+
+// statusTTL es cada cuánto se vuelve a comprobar el estado del servicio.
+const statusTTL = 30 * time.Second
 
 func (s tuiSource) Inbox(ctx context.Context) ([]inbox.Item, error) { return s.box.List(ctx, false) }
 
@@ -1703,6 +1714,17 @@ func (s tuiSource) Config(context.Context) ([]config.Entry, error) {
 // Status es la salida de `posta service status` (estado del servicio y de
 // la red), tal cual la vería el usuario en la CLI.
 func (s tuiSource) Status(ctx context.Context) string {
+	if s.status != nil && s.status.val != "" && time.Since(s.status.at) < statusTTL {
+		return s.status.val
+	}
+	val := s.freshStatus(ctx)
+	if s.status != nil {
+		s.status.at, s.status.val = time.Now(), val
+	}
+	return val
+}
+
+func (s tuiSource) freshStatus(ctx context.Context) string {
 	out, err := s.env.runCaptured(ctx, "service", "status")
 	if err != nil {
 		code, _ := errs.CodeOf(err)
@@ -1764,7 +1786,7 @@ func (e *env) tui(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = log.Close() }()
-	p := tea.NewProgram(tui.New(tuiSource{box: box, peers: peerSvc, log: log, env: e}, e.runCapturedSecret, kernel.Version),
+	p := tea.NewProgram(tui.New(tuiSource{box: box, peers: peerSvc, log: log, env: e, status: &statusCache{}}, e.runCapturedSecret, kernel.Version),
 		tea.WithContext(ctx), tea.WithInput(e.sys.In), tea.WithOutput(e.sys.Out))
 	if _, err := p.Run(); err != nil && !errors.Is(err, tea.ErrProgramKilled) {
 		return errs.Wrap(errs.Internal, err, "panel de terminal")
