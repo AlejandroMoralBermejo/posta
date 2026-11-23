@@ -308,7 +308,7 @@ func (e *env) mcp(ctx context.Context) error {
 	defer closeInbox()
 	svc := memory.New(store, events.NewBus(nil))
 	port := e.defaultPort()
-	network := func() transport.Transport { return e.sys.Network(port) }
+	network := func() transport.Transport { return e.network(port) }
 	return mcpserver.New(svc, project, kernel.Version, mcpserver.WithInbox(box), mcpserver.WithNetwork(network)).Run(ctx, &mcp.StdioTransport{})
 }
 
@@ -1002,6 +1002,52 @@ func (e *env) audit(ctx context.Context, args []string) error {
 	})
 }
 
+// ---- alias ---------------------------------------------------------------------
+
+// aliasNet resuelve también los alias de los pares de confianza. El nombre
+// real en la red tiene siempre prioridad: un alias nunca suplanta a otro
+// dispositivo.
+type aliasNet struct {
+	transport.Transport
+	lookup func(ctx context.Context, alias string) string
+}
+
+func (a aliasNet) Resolve(ctx context.Context, name string) (transport.Peer, error) {
+	p, err := a.Transport.Resolve(ctx, name)
+	if err == nil {
+		return p, nil
+	}
+	if code, _ := errs.CodeOf(err); code != errs.TransportPeerNotFound {
+		return p, err
+	}
+	if real := a.lookup(ctx, name); real != "" {
+		return a.Transport.Resolve(ctx, real)
+	}
+	return p, err
+}
+
+// network es el transporte para los comandos que envían a un dispositivo.
+func (e *env) network(port int) transport.Transport {
+	return aliasNet{Transport: e.sys.Network(port), lookup: e.aliasLookup}
+}
+
+func (e *env) aliasLookup(ctx context.Context, alias string) string {
+	dir, err := e.resolveDataDir()
+	if err != nil {
+		return ""
+	}
+	path := filepath.Join(dir, "peers.db")
+	if _, err := os.Stat(path); err != nil {
+		return ""
+	}
+	store, err := peers.OpenSQLite(path)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = store.Close() }()
+	return peers.New(store, nil).ResolveAlias(ctx, alias)
+}
+
 // ---- configuración --------------------------------------------------------------
 
 func (e *env) configPath() (string, error) {
@@ -1123,6 +1169,18 @@ func (e *env) configCmd(ctx context.Context, args []string) error {
 				action = "install"
 			}
 			return e.service(ctx, []string{action})
+		}
+		if strings.EqualFold(strings.TrimSpace(pos[1]), "identidad.alias") && cur.Identity.Alias != next.Identity.Alias {
+			svc, closePeers, err := e.openPeers(e.sys.Network(e.defaultPort()))
+			if err != nil {
+				return err
+			}
+			defer closePeers()
+			n, err := svc.Announce(ctx)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(e.sys.Out, "· alias anunciado a %d dispositivo(s) de confianza\n", n)
 		}
 		if strings.HasPrefix(strings.ToLower(pos[1]), "servicio.puerto") {
 			fmt.Fprintln(e.sys.Out, "· el puerto nuevo se aplica al reiniciar el servicio: posta service install")
@@ -1335,7 +1393,7 @@ func (e *env) net(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	tr := e.sys.Network(*port)
+	tr := e.network(*port)
 	switch args[0] {
 	case "status":
 		self, err := tr.Self(ctx)
@@ -1405,7 +1463,9 @@ func (e *env) openPeers(tr transport.Transport) (*peers.Service, func(), error) 
 	}
 	bus, closeBus := e.securityBus(e.sys.Err)
 	open := func() bool { return e.settings().Security.AcceptPairing } // se relee: los cambios valen al momento
-	return peers.New(store, tr, peers.WithPublisher(publisher(bus)), peers.WithPairingOpen(open)), func() { closeBus(); _ = store.Close() }, nil
+	alias := func() string { return e.settings().Identity.Alias }
+	return peers.New(store, tr, peers.WithPublisher(publisher(bus)), peers.WithPairingOpen(open), peers.WithAlias(alias)),
+		func() { closeBus(); _ = store.Close() }, nil
 }
 
 var stateLabel = map[string]string{
@@ -1425,7 +1485,7 @@ func (e *env) peers(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	tr := e.sys.Network(*port)
+	tr := e.network(*port)
 	svc, closeFn, err := e.openPeers(tr)
 	if err != nil {
 		return err
@@ -1472,7 +1532,11 @@ func (e *env) peers(ctx context.Context, args []string) error {
 				if online[r.ID] {
 					conn = "en línea"
 				}
-				fmt.Fprintf(w, "  %-22s %-32s %-42s %s\n", r.Name, r.User, label, conn)
+				name := r.Name
+				if r.Alias != "" {
+					name += " (" + r.Alias + ")"
+				}
+				fmt.Fprintf(w, "  %-30s %-32s %-42s %s\n", name, r.User, label, conn)
 			}
 		})
 	case "pair":
@@ -1767,7 +1831,7 @@ func (e *env) inboxCmd(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		dev, rid, sentAs, err := box.Reply(ctx, e.sys.Network(*port), id, text, *me)
+		dev, rid, sentAs, err := box.Reply(ctx, e.network(*port), id, text, *me)
 		if err != nil {
 			return err
 		}
@@ -1872,7 +1936,7 @@ func (e *env) msg(ctx context.Context, args []string, title, _ string) error {
 	if err != nil {
 		return err
 	}
-	dev, id, err := inbox.Send(ctx, e.sys.Network(*port), pos[0], inbox.Delivery{Type: inbox.TypeMessage, Title: *t, Body: text, To: *to, FromSession: *me})
+	dev, id, err := inbox.Send(ctx, e.network(*port), pos[0], inbox.Delivery{Type: inbox.TypeMessage, Title: *t, Body: text, To: *to, FromSession: *me})
 	if err != nil {
 		return err
 	}
@@ -1926,7 +1990,7 @@ func (e *env) send(ctx context.Context, args []string) error {
 	if *title == "" {
 		*title = "Traspaso de " + project
 	}
-	dev, id, err := inbox.Send(ctx, e.sys.Network(*port), pos[0], inbox.Delivery{Type: inbox.TypeHandoff, Title: *title, Body: body,
+	dev, id, err := inbox.Send(ctx, e.network(*port), pos[0], inbox.Delivery{Type: inbox.TypeHandoff, Title: *title, Body: body,
 		Project: project, To: *to, FromSession: *me})
 	if err != nil {
 		return err
@@ -1958,7 +2022,7 @@ func (e *env) ask(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	from, packet, err := handoff.Ask(ctx, e.sys.Network(*port), pos[0], handoff.Request{Project: project, Mode: *mode, Query: *query, Limit: *limit})
+	from, packet, err := handoff.Ask(ctx, e.network(*port), pos[0], handoff.Request{Project: project, Mode: *mode, Query: *query, Limit: *limit})
 	if err != nil {
 		return err
 	}

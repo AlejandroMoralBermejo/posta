@@ -19,6 +19,8 @@ package peers
 import (
 	"context"
 	"encoding/json"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs"
@@ -31,6 +33,8 @@ import (
 const (
 	KindPairRequest = "peers.pair_request.v1"
 	KindPairAccept  = "peers.pair_accept.v1"
+	// KindAlias anuncia el alias de un dispositivo a sus pares de confianza.
+	KindAlias = "peers.alias.v1"
 )
 
 // MaxPending limita las solicitudes pendientes (nadie puede llenar la lista).
@@ -44,10 +48,134 @@ type Service struct {
 	publish func(ctx context.Context, name events.Name, payload any)
 	// pairingOpen: si devuelve false, no se admiten solicitudes nuevas.
 	pairingOpen func() bool
+	alias       func() string
+}
+
+var aliasPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// ValidAlias indica si un alias tiene la forma permitida: minúsculas,
+// dígitos y guiones, de 1 a 32 caracteres.
+func ValidAlias(a string) bool { return aliasPattern.MatchString(a) }
+
+type hello struct {
+	Alias string `json:"alias,omitempty"`
+}
+
+func (s *Service) ownAlias() string {
+	if s.alias == nil {
+		return ""
+	}
+	if a := strings.ToLower(strings.TrimSpace(s.alias())); ValidAlias(a) {
+		return a
+	}
+	return ""
+}
+
+func (s *Service) helloPayload() []byte {
+	b, _ := json.Marshal(hello{Alias: s.ownAlias()})
+	return b
+}
+
+func readAlias(payload []byte) string {
+	var h hello
+	_ = json.Unmarshal(payload, &h)
+	return strings.ToLower(strings.TrimSpace(h.Alias))
+}
+
+// acceptAlias decide qué alias se guarda para el par r. Un alias nunca
+// puede hacerse pasar por otro: si no es válido o coincide con el nombre de
+// cualquier dispositivo de la red, o con el nombre o alias de otro par, se
+// ignora. Así «posta send pc» siempre va al dispositivo que se llama pc.
+func (s *Service) acceptAlias(ctx context.Context, r Record, alias string) string {
+	if alias == "" || !ValidAlias(alias) || strings.EqualFold(alias, r.Name) {
+		return ""
+	}
+	all, err := s.store.List(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, o := range all {
+		if o.ID != r.ID && (strings.EqualFold(o.Name, alias) || strings.EqualFold(o.Alias, alias)) {
+			return ""
+		}
+	}
+	if s.net != nil {
+		devs, err := s.net.Devices(ctx)
+		if err != nil {
+			return "" // sin poder comprobarlo, no se acepta (seguro)
+		}
+		if self, err := s.net.Self(ctx); err == nil {
+			devs = append(devs, self) // tampoco puede llamarse como este dispositivo
+		} else {
+			return ""
+		}
+		for _, d := range devs {
+			if d.ID != r.ID && (strings.EqualFold(d.Name, alias) || strings.EqualFold(strings.Split(d.DNSName, ".")[0], alias)) {
+				return ""
+			}
+		}
+	}
+	return alias
+}
+
+// Announce envía el alias actual a todos los pares de confianza (lo mejor
+// posible: los que no respondan lo recibirán al emparejarse de nuevo).
+// Devuelve a cuántos llegó.
+func (s *Service) Announce(ctx context.Context) (int, error) {
+	all, err := s.store.List(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, r := range all {
+		if r.State != StateTrusted {
+			continue
+		}
+		to := transport.Peer{ID: r.ID, Name: r.Name, DNSName: r.DNSName, User: r.User, Addr: r.Addr}
+		if _, err := s.net.Send(ctx, to, transport.Request{Kind: KindAlias, Payload: s.helloPayload()}); err == nil {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// HandleAlias guarda el alias que anuncia un par de confianza.
+func (s *Service) HandleAlias(ctx context.Context, from transport.Peer, req transport.Request) (transport.Response, error) {
+	cur, ok, err := s.store.Get(ctx, from.ID)
+	if err != nil {
+		return transport.Response{}, err
+	}
+	if !ok || cur.State != StateTrusted {
+		return transport.Response{}, errs.New(errs.PeerNotTrusted, "solo los pares de confianza anuncian alias")
+	}
+	cur.Alias = s.acceptAlias(ctx, cur, readAlias(req.Payload))
+	if _, err := s.upsert(ctx, cur); err != nil {
+		return transport.Response{}, err
+	}
+	return reply("ok")
+}
+
+// ResolveAlias devuelve el nombre real del par de confianza con ese alias,
+// o "" si no hay ninguno.
+func (s *Service) ResolveAlias(ctx context.Context, alias string) string {
+	all, err := s.store.List(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, r := range all {
+		if r.State == StateTrusted && r.Alias != "" && strings.EqualFold(r.Alias, strings.TrimSpace(alias)) {
+			return r.Name
+		}
+	}
+	return ""
 }
 
 // Option configura el servicio.
 type Option func(*Service)
+
+// WithAlias indica el alias de este dispositivo, que se anuncia al
+// emparejarse y con Announce (configuración identidad.alias).
+func WithAlias(alias func() string) Option { return func(s *Service) { s.alias = alias } }
 
 // WithPairingOpen indica si se admiten solicitudes de emparejamiento nuevas
 // (configuración seguridad.aceptar_emparejamientos). Por defecto, sí.
@@ -123,7 +251,8 @@ func (s *Service) find(ctx context.Context, name string) (Record, error) {
 		return Record{}, err
 	}
 	for _, r := range all {
-		if transport.Match(transport.Peer{ID: r.ID, Name: r.Name, DNSName: r.DNSName, Addr: r.Addr}, name) {
+		if transport.Match(transport.Peer{ID: r.ID, Name: r.Name, DNSName: r.DNSName, Addr: r.Addr}, name) ||
+			(r.Alias != "" && strings.EqualFold(r.Alias, strings.TrimSpace(name))) {
 			return r, nil
 		}
 	}
@@ -144,13 +273,14 @@ func (s *Service) Pair(ctx context.Context, name string) (Record, error) {
 	if to.ID == self.ID {
 		return Record{}, errs.New(errs.PeerIsSelf, name)
 	}
-	resp, err := s.net.Send(ctx, to, transport.Request{Kind: KindPairRequest, Payload: []byte("{}")})
+	resp, err := s.net.Send(ctx, to, transport.Request{Kind: KindPairRequest, Payload: s.helloPayload()})
 	if err != nil {
 		return Record{}, err
 	}
 	var a ack
 	_ = json.Unmarshal(resp.Payload, &a)
 	r := record(to)
+	r.Alias = s.acceptAlias(ctx, r, strings.ToLower(strings.TrimSpace(a.Alias)))
 	r.State = StateTrusted
 	// "trusted": el otro ya nos había aceptado (p. ej. aceptó mientras este
 	// dispositivo no escuchaba): el emparejamiento queda completo.
@@ -179,7 +309,7 @@ func (s *Service) Accept(ctx context.Context, name string) (Record, bool, error)
 	}
 	s.publish(ctx, events.ParEmparejadoV1, r)
 	_, sendErr := s.net.Send(ctx, transport.Peer{ID: r.ID, Name: r.Name, DNSName: r.DNSName, User: r.User, Addr: r.Addr},
-		transport.Request{Kind: KindPairAccept, Payload: []byte("{}")})
+		transport.Request{Kind: KindPairAccept, Payload: s.helloPayload()})
 	return r, sendErr == nil, nil
 }
 
@@ -214,6 +344,7 @@ func (s *Service) Revoke(ctx context.Context, name string) (Record, error) {
 
 type ack struct {
 	Status string `json:"status"`
+	Alias  string `json:"alias,omitempty"` // alias de quien responde
 }
 
 func reply(status string) (transport.Response, error) {
@@ -221,18 +352,28 @@ func reply(status string) (transport.Response, error) {
 	return transport.Response{Payload: b}, nil
 }
 
+func (s *Service) replyWithAlias(status string) (transport.Response, error) {
+	b, _ := json.Marshal(ack{Status: status, Alias: s.ownAlias()})
+	return transport.Response{Payload: b}, nil
+}
+
 // HandlePairRequest registra una solicitud entrante como pendiente.
-func (s *Service) HandlePairRequest(ctx context.Context, from transport.Peer) (transport.Response, error) {
+func (s *Service) HandlePairRequest(ctx context.Context, from transport.Peer, payload ...[]byte) (transport.Response, error) {
+	alias := ""
+	if len(payload) > 0 {
+		alias = readAlias(payload[0])
+	}
 	cur, ok, err := s.store.Get(ctx, from.ID)
 	if err != nil {
 		return transport.Response{}, err
 	}
 	if ok && cur.State == StateTrusted {
 		cur.RemoteAccepted = true // el otro también confía: emparejamiento completo
+		cur.Alias = s.acceptAlias(ctx, cur, alias)
 		if _, err := s.upsert(ctx, cur); err != nil {
 			return transport.Response{}, err
 		}
-		return reply("trusted")
+		return s.replyWithAlias("trusted")
 	}
 	if s.pairingOpen != nil && !s.pairingOpen() {
 		s.publish(ctx, events.ParRechazadoV1, Rejected{Name: from.Name, User: from.User, Kind: KindPairRequest})
@@ -248,14 +389,15 @@ func (s *Service) HandlePairRequest(ctx context.Context, from transport.Peer) (t
 	}
 	r := record(from)
 	r.State = StatePending
+	r.Alias = s.acceptAlias(ctx, r, alias)
 	if _, err := s.upsert(ctx, r); err != nil {
 		return transport.Response{}, err
 	}
-	return reply("pending")
+	return s.replyWithAlias("pending")
 }
 
 // HandlePairAccept anota que el otro dispositivo aceptó la solicitud.
-func (s *Service) HandlePairAccept(ctx context.Context, from transport.Peer) (transport.Response, error) {
+func (s *Service) HandlePairAccept(ctx context.Context, from transport.Peer, payload ...[]byte) (transport.Response, error) {
 	cur, ok, err := s.store.Get(ctx, from.ID)
 	if err != nil {
 		return transport.Response{}, err
@@ -264,6 +406,9 @@ func (s *Service) HandlePairAccept(ctx context.Context, from transport.Peer) (tr
 		return transport.Response{}, errs.New(errs.PeerNotTrusted, "no se pidió emparejamiento con este dispositivo")
 	}
 	cur.RemoteAccepted = true
+	if len(payload) > 0 {
+		cur.Alias = s.acceptAlias(ctx, cur, readAlias(payload[0]))
+	}
 	if _, err := s.upsert(ctx, cur); err != nil {
 		return transport.Response{}, err
 	}
@@ -277,9 +422,9 @@ func (s *Service) Gate(open map[string]bool, next transport.Handler) transport.H
 	return func(ctx context.Context, from transport.Peer, req transport.Request) (transport.Response, error) {
 		switch req.Kind {
 		case KindPairRequest:
-			return s.HandlePairRequest(ctx, from)
+			return s.HandlePairRequest(ctx, from, req.Payload)
 		case KindPairAccept:
-			return s.HandlePairAccept(ctx, from)
+			return s.HandlePairAccept(ctx, from, req.Payload)
 		}
 		if !open[req.Kind] {
 			ok, err := s.IsTrusted(ctx, from.ID)
@@ -290,6 +435,9 @@ func (s *Service) Gate(open map[string]bool, next transport.Handler) transport.H
 				s.publish(ctx, events.ParRechazadoV1, Rejected{Name: from.Name, User: from.User, Kind: req.Kind})
 				return transport.Response{}, errs.Newf(errs.PeerNotTrusted, "%s (%s) no está emparejado; en %s: posta peers pair", from.Name, from.User, from.Name)
 			}
+		}
+		if req.Kind == KindAlias { // detrás del filtro: solo pares de confianza
+			return s.HandleAlias(ctx, from, req)
 		}
 		return next(ctx, from, req)
 	}

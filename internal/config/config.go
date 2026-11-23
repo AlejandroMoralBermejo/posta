@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +40,11 @@ type Service struct {
 	Autostart bool `toml:"arranque_automatico"`
 }
 
+// Identity es la sección [identidad].
+type Identity struct {
+	Alias string `toml:"alias"`
+}
+
 // Inbox es la sección [buzon].
 type Inbox struct {
 	PurgeOnBoot    bool   `toml:"purgar_al_reiniciar"`
@@ -58,6 +64,7 @@ type Security struct {
 // Config es la configuración completa.
 type Config struct {
 	Service  Service  `toml:"servicio"`
+	Identity Identity `toml:"identidad"`
 	Inbox    Inbox    `toml:"buzon"`
 	Security Security `toml:"seguridad"`
 }
@@ -147,6 +154,9 @@ func Load(path string) (Config, error) {
 func (c Config) validate() error {
 	if c.Service.Port < 1 || c.Service.Port > 65535 {
 		return errs.Newf(errs.Invalid, "servicio.puerto %d fuera de rango (1-65535)", c.Service.Port)
+	}
+	if c.Identity.Alias != "" && !aliasPattern.MatchString(c.Identity.Alias) {
+		return errs.Newf(errs.Invalid, "identidad.alias %q: solo minúsculas, dígitos y guiones (1-32), empezando por letra o dígito", c.Identity.Alias)
 	}
 	if _, ok := profiles[c.Security.Profile]; !ok && c.Security.Profile != ProfileCustom {
 		return errs.Newf(errs.Invalid, "seguridad.perfil %q: se espera %s o %s", c.Security.Profile, strings.Join(Profiles(), ", "), ProfileCustom)
@@ -257,7 +267,13 @@ var Keys = []Key{
 	boolKey("seguridad.permitir_confiar", "permitir /confiar en las sesiones de agente", func(c *Config) *bool { return &c.Security.AllowTrust }, true),
 	boolKey("seguridad.aceptar_emparejamientos", "admitir solicitudes de emparejamiento nuevas", func(c *Config) *bool { return &c.Security.AcceptPairing }, true),
 	boolKey("seguridad.auditoria", "registrar los eventos de seguridad", func(c *Config) *bool { return &c.Security.Audit }, true),
+	{Name: "identidad.alias", Help: "nombre corto con el que te ven tus pares (vacío: el de la red)",
+		get: func(c *Config) string { return c.Identity.Alias },
+		set: func(c *Config, v string) error { c.Identity.Alias = strings.ToLower(strings.TrimSpace(v)); return nil }},
 }
+
+// aliasPattern es la forma de un alias (la misma que valida el emparejamiento).
+var aliasPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 // Lookup busca una clave.
 func Lookup(name string) (Key, error) {
