@@ -13,6 +13,7 @@ Reglas:
 |---|---|---|---|
 | `internal` | Error interno inesperado | 1 | -32603 |
 | `invalid_input` | Entrada inválida | 4 | -32602 |
+| `timeout` | Se agotó el tiempo de espera sin novedades | 7 | -32004 |
 | `storage.not_found` | La memoria o sesión no existe | 3 | -32001 |
 | `storage.invalid_input` | Datos de memoria o sesión inválidos | 4 | -32602 |
 | `storage.conflict` | La operación choca con el estado actual (por ejemplo, sesión ya cerrada) | 5 | -32009 |

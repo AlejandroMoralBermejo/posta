@@ -3,6 +3,7 @@ package mcpserver_test
 import (
 	"context"
 	"encoding/json"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/storage/storagefake"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/storage/storagetest"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport/transportfake"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/untrusted"
 	"github.com/AlejandroMoralBermejo/posta/internal/mcpserver"
 	"github.com/AlejandroMoralBermejo/posta/plugins/inbox"
@@ -207,5 +209,52 @@ func TestInboxToolsAlwaysWrapContent(t *testing.T) {
 	}
 	if code, failed := call(t, cs, "inbox_read", map[string]any{"id": 999}, nil); !failed || code != errs.StorageNotFound {
 		t.Fatalf("inbox_read inexistente: %v %v", code, failed)
+	}
+}
+
+func TestMsgSendAndInboxWaitTools(t *testing.T) {
+	n := transportfake.NewNetwork()
+	me := n.Join(transport.Peer{ID: "n1", Name: "portatil", User: "ana@example.com", Addr: "100.64.0.1"})
+	pcNode := n.Join(transport.Peer{ID: "n2", Name: "pc", User: "ana@example.com", Addr: "100.64.0.2"})
+	remote := inbox.New(inbox.NewMemoryStore(), storagefake.New(nil), func() (string, error) { return "b", nil }, nil)
+	sctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { _ = pcNode.Serve(sctx, remote.Handle); close(done) }()
+	defer func() { cancel(); <-done }()
+	for !n.Serving("n2") {
+		runtime.Gosched()
+	}
+
+	store := storagefake.New(nil)
+	local := inbox.New(inbox.NewMemoryStore(), store, func() (string, error) { return "b", nil }, nil)
+	server := mcpserver.New(memory.New(store, events.NewBus(nil)), "posta", "test",
+		mcpserver.WithInbox(local), mcpserver.WithNetwork(func() transport.Transport { return me }))
+	st, ct := mcp.NewInMemoryTransports()
+	if _, err := server.Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cs.Close() }()
+
+	var sent mcpserver.MsgSendOut
+	mustCall(t, cs, "msg_send", map[string]any{"to": "pc", "text": "¿compila?"}, &sent)
+	if sent.To != "pc" || sent.ID == 0 {
+		t.Fatalf("msg_send: %+v", sent)
+	}
+	if got, _ := remote.List(ctx, true); len(got) != 1 || got[0].FromName != "portatil" {
+		t.Fatalf("buzón remoto: %+v", got)
+	}
+	if code, failed := call(t, cs, "msg_send", map[string]any{"to": "nadie", "text": "x"}, nil); !failed || code != errs.TransportPeerNotFound {
+		t.Fatalf("msg_send a desconocido: %v %v", code, failed)
+	}
+
+	_, _ = local.Receive(ctx, transport.Peer{ID: "n2", Name: "pc"}, inbox.Delivery{Type: inbox.TypeMessage, Body: "sí, compila"})
+	var waited mcpserver.InboxReadOut
+	mustCall(t, cs, "inbox_wait", map[string]any{"seconds": 5}, &waited)
+	if !strings.Contains(waited.Content, "sí, compila") || !strings.Contains(waited.Content, "<"+untrusted.Tag) {
+		t.Fatalf("inbox_wait: %+v", waited)
 	}
 }

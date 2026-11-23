@@ -174,3 +174,63 @@ func TestSendDeliversToRemoteInbox(t *testing.T) {
 	_, _, err = inbox.Send(ctx, me, "pc", inbox.Delivery{Type: "orden", Body: "x"})
 	errstest.AssertCode(t, err, errs.Invalid)
 }
+
+func TestWaitReturnsTheNextItemWrapped(t *testing.T) {
+	stores(t, func(t *testing.T, f fixture) {
+		old, _ := f.svc.Receive(ctx, pc, inbox.Delivery{Type: inbox.TypeMessage, Body: "ya estaba"})
+
+		type result struct {
+			it      inbox.Item
+			wrapped string
+			err     error
+		}
+		got := make(chan result, 1)
+		go func() {
+			it, w, err := f.svc.Wait(ctx, inbox.WaitOptions{After: old.ID, From: "pc", Poll: time.Millisecond})
+			got <- result{it, w, err}
+		}()
+
+		// Un elemento de otro dispositivo no despierta la espera filtrada por "pc".
+		vps := transport.Peer{ID: "n-vps", Name: "vps"}
+		_, _ = f.svc.Receive(ctx, vps, inbox.Delivery{Type: inbox.TypeMessage, Body: "de otro"})
+		fresh, _ := f.svc.Receive(ctx, pc, inbox.Delivery{Type: inbox.TypeMessage, Body: "¿compila la rama X?"})
+
+		select {
+		case r := <-got:
+			if r.err != nil || r.it.ID != fresh.ID || r.it.ID == old.ID {
+				t.Fatalf("Wait = %+v, %v", r.it, r.err)
+			}
+			if !strings.Contains(r.wrapped, "<"+untrusted.Tag) || !strings.Contains(r.wrapped, "¿compila la rama X?") || r.it.ReadAt.IsZero() {
+				t.Fatalf("contenido no envuelto o no marcado como leído:\n%s", r.wrapped)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("Wait no devolvió el elemento nuevo")
+		}
+	})
+}
+
+func TestWaitTimesOut(t *testing.T) {
+	stores(t, func(t *testing.T, f fixture) {
+		wctx, cancel := context.WithCancel(ctx)
+		cancel() // ya vencido: no hay novedades
+		_, _, err := f.svc.Wait(wctx, inbox.WaitOptions{Poll: time.Millisecond})
+		errstest.AssertCode(t, err, errs.Timeout)
+	})
+}
+
+// Lo que llegó justo antes de empezar a escuchar no se pierde: wait
+// devuelve el primer elemento sin leer.
+func TestWaitReturnsExistingUnreadImmediately(t *testing.T) {
+	stores(t, func(t *testing.T, f fixture) {
+		first, _ := f.svc.Receive(ctx, pc, inbox.Delivery{Type: inbox.TypeMessage, Body: "primero"})
+		_, _ = f.svc.Receive(ctx, pc, inbox.Delivery{Type: inbox.TypeMessage, Body: "segundo"})
+		it, _, err := f.svc.Wait(ctx, inbox.WaitOptions{Poll: time.Millisecond})
+		if err != nil || it.ID != first.ID {
+			t.Fatalf("Wait = %+v, %v; se esperaba el más antiguo sin leer", it, err)
+		}
+		again, _, _ := f.svc.Wait(ctx, inbox.WaitOptions{Poll: time.Millisecond})
+		if again.ID == first.ID {
+			t.Fatal("Wait devolvió otra vez un elemento ya leído")
+		}
+	})
+}
