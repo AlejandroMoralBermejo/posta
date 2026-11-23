@@ -44,16 +44,33 @@ func OpenSQLite(path string) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, errs.Wrap(errs.StorageFailure, err, "esquema del buzón")
 	}
+	// Migraciones: columnas añadidas después de la primera versión.
+	for col, ddl := range map[string]string{
+		"to_addr":      "ALTER TABLE items ADD COLUMN to_addr TEXT NOT NULL DEFAULT ''",
+		"from_session": "ALTER TABLE items ADD COLUMN from_session TEXT NOT NULL DEFAULT ''",
+	} {
+		var n int
+		if err := db.QueryRow("SELECT COUNT(*) FROM pragma_table_info('items') WHERE name = ?", col).Scan(&n); err != nil {
+			_ = db.Close()
+			return nil, errs.Wrap(errs.StorageFailure, err, "migrar el buzón")
+		}
+		if n == 0 {
+			if _, err := db.Exec(ddl); err != nil {
+				_ = db.Close()
+				return nil, errs.Wrap(errs.StorageFailure, err, "migrar el buzón")
+			}
+		}
+	}
 	return &SQLiteStore{db: db}, nil
 }
 
-const cols = "id, type, title, body, project, reply_to, from_id, from_name, from_user, boot_id, received_at, read_at, pinned, memory_id"
+const cols = "id, type, title, body, project, reply_to, to_addr, from_session, from_id, from_name, from_user, boot_id, received_at, read_at, pinned, memory_id"
 
 func scan(row interface{ Scan(...any) error }) (Item, error) {
 	var it Item
 	var received int64
 	var read sql.NullInt64
-	err := row.Scan(&it.ID, &it.Type, &it.Title, &it.Body, &it.Project, &it.ReplyTo, &it.FromID, &it.FromName,
+	err := row.Scan(&it.ID, &it.Type, &it.Title, &it.Body, &it.Project, &it.ReplyTo, &it.To, &it.FromSession, &it.FromID, &it.FromName,
 		&it.FromUser, &it.BootID, &received, &read, &it.Pinned, &it.MemoryID)
 	it.ReceivedAt = time.Unix(0, received).UTC()
 	if read.Valid {
@@ -63,9 +80,9 @@ func scan(row interface{ Scan(...any) error }) (Item, error) {
 }
 
 func (s *SQLiteStore) Add(ctx context.Context, it Item) (Item, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO items (type, title, body, project, reply_to, from_id, from_name, from_user,
-		boot_id, received_at, memory_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		it.Type, it.Title, it.Body, it.Project, it.ReplyTo, it.FromID, it.FromName, it.FromUser, it.BootID,
+	res, err := s.db.ExecContext(ctx, `INSERT INTO items (type, title, body, project, reply_to, to_addr, from_session, from_id, from_name, from_user,
+		boot_id, received_at, memory_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		it.Type, it.Title, it.Body, it.Project, it.ReplyTo, it.To, it.FromSession, it.FromID, it.FromName, it.FromUser, it.BootID,
 		it.ReceivedAt.UnixNano(), it.MemoryID)
 	if err != nil {
 		return Item{}, errs.Wrap(errs.StorageFailure, err, "guardar en el buzón")

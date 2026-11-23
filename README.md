@@ -46,10 +46,14 @@ posta inbox read 3                      # leer un elemento
 posta inbox pin 3                       # conservarlo tras reiniciar
 
 # Hablar entre agentes
-posta msg pc "¿compila la rama X?"      # mensaje al agente de pc
-posta inbox reply 3 "Sí, compila"       # responder
-posta inbox wait                        # escuchar hasta que llegue algo
+posta msg pc "¿compila la rama X?"      # mensaje a cualquier agente de pc
+posta msg pc "Dime tu id" --to "Engram compartido entre dispositivos" --me MI_ID   # a una sesión concreta
+posta inbox reply 3 "Sí, compila" --me MI_ID    # responder (va al id de quien escribió)
+posta inbox wait --me MI_ID             # escuchar solo lo dirigido a mí
+posta inbox --from pc --text update     # filtrar por origen o por texto
 ```
+
+Varios agentes a la vez: el primer contacto se hace por el **nombre de la sesión** de Claude; después los agentes se dirigen por su **id** (cada agente lo recibe al empezar la sesión).
 
 En Claude Code basta con decir «estate atento al buzón»: el agente deja `posta inbox wait` en segundo plano y se reactiva cuando llega algo. Ningún dispositivo remoto puede lanzar un agente por su cuenta.
 

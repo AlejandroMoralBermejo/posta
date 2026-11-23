@@ -240,14 +240,14 @@ func TestMsgSendAndInboxWaitTools(t *testing.T) {
 	defer func() { _ = cs.Close() }()
 
 	var sent mcpserver.MsgSendOut
-	mustCall(t, cs, "msg_send", map[string]any{"to": "pc", "text": "¿compila?"}, &sent)
+	mustCall(t, cs, "msg_send", map[string]any{"device": "pc", "text": "¿compila?", "to": "Engram compartido", "me": "6dd9c393-aaaa"}, &sent)
 	if sent.To != "pc" || sent.ID == 0 {
 		t.Fatalf("msg_send: %+v", sent)
 	}
-	if got, _ := remote.List(ctx, true); len(got) != 1 || got[0].FromName != "portatil" {
+	if got, _ := remote.List(ctx, true); len(got) != 1 || got[0].FromName != "portatil" || got[0].To != "Engram compartido" || got[0].FromSession != "6dd9c393-aaaa" {
 		t.Fatalf("buzón remoto: %+v", got)
 	}
-	if code, failed := call(t, cs, "msg_send", map[string]any{"to": "nadie", "text": "x"}, nil); !failed || code != errs.TransportPeerNotFound {
+	if code, failed := call(t, cs, "msg_send", map[string]any{"device": "nadie", "text": "x"}, nil); !failed || code != errs.TransportPeerNotFound {
 		t.Fatalf("msg_send a desconocido: %v %v", code, failed)
 	}
 

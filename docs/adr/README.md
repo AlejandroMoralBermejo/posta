@@ -26,6 +26,7 @@ Cada decisión de diseño relevante tiene un ADR. Un ADR **nunca se borra**: si 
 | [0018](0018-servicio-residente-sin-administrador.md) | Servicio residente sin permisos de administrador | accepted |
 | [0019](0019-buzon-y-envoltorio.md) | Buzón y envoltorio de lo recibido | accepted |
 | [0020](0020-mensajes-y-escucha.md) | Mensajes entre agentes y modo escucha | accepted |
+| [0021](0021-mensajes-entre-sesiones.md) | Mensajes dirigidos a sesiones de agente | accepted |
 
 ## Plantilla
 

@@ -17,11 +17,12 @@ const AgentName = "claude-code"
 
 // HookInput es lo que Claude Code envía por stdin a un hook.
 type HookInput struct {
-	SessionID string `json:"session_id"`
-	Cwd       string `json:"cwd"`
-	Event     string `json:"hook_event_name"`
-	Source    string `json:"source"` // SessionStart: startup, resume, clear, compact
-	Reason    string `json:"reason"` // SessionEnd
+	SessionID      string `json:"session_id"`
+	TranscriptPath string `json:"transcript_path"`
+	Cwd            string `json:"cwd"`
+	Event          string `json:"hook_event_name"`
+	Source         string `json:"source"` // SessionStart: startup, resume, clear, compact
+	Reason         string `json:"reason"` // SessionEnd
 }
 
 // ParseHookInput lee y valida la entrada de un hook.
@@ -66,7 +67,9 @@ func SessionEnd(ctx context.Context, svc *memory.Service, in HookInput) error {
 func FormatContext(project, sessionID string, c memory.Context) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Posta — memoria de «%s»\n\n", project)
-	fmt.Fprintf(&b, "Sesión: %s. Herramientas: mem_search, mem_get_observation, mem_save, mem_session_summary.\n", sessionID)
+	fmt.Fprintf(&b, "Tu id de agente (sesión): %s\n", sessionID)
+	b.WriteString("Memoria: mem_search, mem_get_observation, mem_save, mem_session_summary.\n")
+	b.WriteString("Otros agentes: msg_send(to_device, text, to=nombre o id de su sesión, me=tu id) · inbox_wait(me=tu id) para escuchar solo lo tuyo.\n")
 	if len(c.Summaries) > 0 {
 		b.WriteString("\n### Última sesión\n\n")
 		b.WriteString(strings.TrimSpace(c.Summaries[0].Content))

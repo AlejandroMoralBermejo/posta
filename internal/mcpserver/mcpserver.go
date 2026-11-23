@@ -159,18 +159,24 @@ type InboxItem struct {
 	Read     bool   `json:"read"`
 	Pinned   bool   `json:"pinned"`
 	ReplyTo  int64  `json:"reply_to,omitempty"`
+	To       string `json:"to,omitempty"`
+	FromSess string `json:"from_session,omitempty"`
 }
 
 // FromInbox convierte un elemento del buzón.
 func FromInbox(it inbox.Item) InboxItem {
 	return InboxItem{ID: it.ID, Type: it.Type, Title: it.Title, From: it.FromName, FromUser: it.FromUser,
-		Received: it.ReceivedAt.Format(time.RFC3339), Read: !it.ReadAt.IsZero(), Pinned: it.Pinned, ReplyTo: it.ReplyTo}
+		Received: it.ReceivedAt.Format(time.RFC3339), Read: !it.ReadAt.IsZero(), Pinned: it.Pinned, ReplyTo: it.ReplyTo,
+		To: it.To, FromSess: it.FromSession}
 }
 
 // Entradas y salidas del buzón.
 type (
 	InboxListIn struct {
-		Unread bool `json:"unread,omitempty" jsonschema:"solo los no leídos"`
+		Unread bool   `json:"unread,omitempty" jsonschema:"solo los no leídos"`
+		Me     string `json:"me,omitempty" jsonschema:"tu id de agente: solo lo dirigido a ti (por id o por el nombre de tu sesión)"`
+		From   string `json:"from,omitempty" jsonschema:"solo de este dispositivo o sesión"`
+		Text   string `json:"text,omitempty" jsonschema:"solo si contiene este texto"`
 	}
 	InboxListOut struct {
 		Items []InboxItem `json:"items"`
@@ -184,12 +190,16 @@ type (
 	}
 	InboxWaitIn struct {
 		Seconds int    `json:"seconds,omitempty" jsonschema:"segundos máximos de espera (por defecto 30, máximo 50)"`
-		From    string `json:"from,omitempty" jsonschema:"solo de este dispositivo"`
+		Me      string `json:"me,omitempty" jsonschema:"tu id de agente: solo lo dirigido a ti"`
+		From    string `json:"from,omitempty" jsonschema:"solo de este dispositivo o sesión"`
+		Text    string `json:"text,omitempty" jsonschema:"solo si contiene este texto"`
 	}
 	MsgSendIn struct {
-		To    string `json:"to" jsonschema:"dispositivo destino (nombre de la red, p. ej. pc)"`
-		Text  string `json:"text" jsonschema:"texto del mensaje"`
-		Title string `json:"title,omitempty" jsonschema:"asunto"`
+		Device string `json:"device" jsonschema:"dispositivo destino (nombre de la red, p. ej. pc)"`
+		Text   string `json:"text" jsonschema:"texto del mensaje"`
+		To     string `json:"to,omitempty" jsonschema:"sesión destino: su nombre (primer contacto) o su id"`
+		Me     string `json:"me,omitempty" jsonschema:"tu id de agente, para que te puedan responder"`
+		Title  string `json:"title,omitempty" jsonschema:"asunto"`
 	}
 	MsgSendOut struct {
 		To string `json:"to"`
@@ -277,7 +287,7 @@ func New(svc *memory.Service, defaultProject, version string, opts ...Option) *m
 func addInbox(s *mcp.Server, box *inbox.Service, proj func(string) string) {
 	mcp.AddTool(s, &mcp.Tool{Name: "inbox_list", Description: "Lista el buzón: traspasos y mensajes recibidos de otros dispositivos (sin el contenido; léelo con inbox_read)."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in InboxListIn) (*mcp.CallToolResult, InboxListOut, error) {
-			items, err := box.List(ctx, in.Unread)
+			items, err := box.Find(ctx, inbox.Filter{Unread: in.Unread, Me: in.Me, From: in.From, Text: in.Text})
 			out := InboxListOut{Items: []InboxItem{}}
 			for _, it := range items {
 				out.Items = append(out.Items, FromInbox(it))
@@ -300,7 +310,7 @@ func addInbox(s *mcp.Server, box *inbox.Service, proj func(string) string) {
 			}
 			wctx, cancel := context.WithTimeout(ctx, time.Duration(secs)*time.Second)
 			defer cancel()
-			it, wrapped, err := box.Wait(wctx, inbox.WaitOptions{From: in.From})
+			it, wrapped, err := box.Wait(wctx, inbox.WaitOptions{Filter: inbox.Filter{Me: in.Me, From: in.From, Text: in.Text}})
 			return nil, InboxReadOut{Item: FromInbox(it), Content: wrapped}, err
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "inbox_pin", Description: "Fija un elemento del buzón para que sobreviva al reinicio del ordenador (pasa a memoria permanente)."},
@@ -316,7 +326,7 @@ var InboxTools = []string{"inbox_list", "inbox_read", "inbox_pin", "inbox_wait"}
 func addMessaging(s *mcp.Server, net func() transport.Transport) {
 	mcp.AddTool(s, &mcp.Tool{Name: "msg_send", Description: "Envía un mensaje al buzón del agente de otro dispositivo emparejado (por ejemplo, «¿compila la rama X?»)."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in MsgSendIn) (*mcp.CallToolResult, MsgSendOut, error) {
-			p, id, err := inbox.Send(ctx, net(), in.To, inbox.Delivery{Type: inbox.TypeMessage, Title: in.Title, Body: in.Text})
+			p, id, err := inbox.Send(ctx, net(), in.Device, inbox.Delivery{Type: inbox.TypeMessage, Title: in.Title, Body: in.Text, To: in.To, FromSession: in.Me})
 			return nil, MsgSendOut{To: p.Name, ID: id}, err
 		})
 }

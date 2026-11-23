@@ -1,0 +1,104 @@
+package claudecode
+
+import (
+	"bufio"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite" // driver "sqlite"
+
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs"
+)
+
+// Sessions recuerda, para cada sesión de Claude Code, dónde está su registro
+// de conversación (transcript). De ahí sale el nombre de la sesión, que
+// permite dirigir mensajes a «la sesión X» de otro dispositivo.
+type Sessions struct{ db *sql.DB }
+
+// OpenSessions abre (o crea) claudecode.db.
+func OpenSessions(path string) (*Sessions, error) {
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	if err != nil {
+		return nil, errs.Wrap(errs.StorageFailure, err, "abrir "+path)
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS sessions (
+		id TEXT PRIMARY KEY, transcript TEXT NOT NULL, cwd TEXT NOT NULL DEFAULT '', seen_at INTEGER NOT NULL)`); err != nil {
+		_ = db.Close()
+		return nil, errs.Wrap(errs.StorageFailure, err, "esquema de sesiones")
+	}
+	return &Sessions{db: db}, nil
+}
+
+// Record guarda (o actualiza) la sesión.
+func (s *Sessions) Record(ctx context.Context, in HookInput) error {
+	if in.SessionID == "" || in.TranscriptPath == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id, transcript, cwd, seen_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET transcript = excluded.transcript, cwd = excluded.cwd, seen_at = excluded.seen_at`,
+		in.SessionID, in.TranscriptPath, in.Cwd, time.Now().UnixNano())
+	if err != nil {
+		return errs.Wrap(errs.StorageFailure, err, "registrar sesión")
+	}
+	return nil
+}
+
+// Name devuelve el nombre actual de la sesión: el que puso el usuario
+// (custom-title) o, si no hay, el que generó Claude (ai-title). "" si no se
+// conoce la sesión o su registro no existe.
+func (s *Sessions) Name(ctx context.Context, sessionID string) string {
+	var path string
+	err := s.db.QueryRowContext(ctx, "SELECT transcript FROM sessions WHERE id = ?", sessionID).Scan(&path)
+	if errors.Is(err, sql.ErrNoRows) || err != nil {
+		return ""
+	}
+	return TranscriptName(path)
+}
+
+// Close cierra la base.
+func (s *Sessions) Close() error { return s.db.Close() }
+
+// TranscriptName lee el nombre de la sesión de un registro de Claude Code
+// (JSON por líneas). Gana el último custom-title; si no hay, el último
+// ai-title.
+func TranscriptName(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	var custom, ai string
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 1<<20), 64<<20) // hay líneas largas (respuestas completas)
+	for sc.Scan() {
+		line := sc.Bytes()
+		// Filtro barato antes de decodificar: solo las líneas de título.
+		if !strings.Contains(string(line[:min(len(line), 64)]), "title") {
+			continue
+		}
+		var rec struct {
+			Type        string `json:"type"`
+			CustomTitle string `json:"customTitle"`
+			AITitle     string `json:"aiTitle"`
+		}
+		if json.Unmarshal(line, &rec) != nil {
+			continue
+		}
+		switch {
+		case rec.Type == "custom-title" && rec.CustomTitle != "":
+			custom = rec.CustomTitle
+		case rec.Type == "ai-title" && rec.AITitle != "":
+			ai = rec.AITitle
+		}
+	}
+	if custom != "" {
+		return strings.TrimSpace(custom)
+	}
+	return strings.TrimSpace(ai)
+}

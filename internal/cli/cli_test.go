@@ -585,3 +585,81 @@ func TestAgentsConverseThroughInbox(t *testing.T) {
 	_, _, err := inbox.Send(context.Background(), vps, "pc", inbox.Delivery{Type: inbox.TypeMessage, Body: "hola"})
 	errstest.AssertCode(t, err, errs.PeerNotTrusted)
 }
+
+// El escenario del Piloto: el agente de Linux escribe a «la sesión X» de
+// Windows; en Windows hay dos sesiones escuchando y solo la X lo recibe;
+// se intercambian sus ids y siguen por id.
+func TestSessionAddressedConversation(t *testing.T) {
+	n := transportfake.NewNetwork()
+	linux := startDevice(t, n, transport.Peer{ID: "n1", Name: "portatil", User: "ana@example.com", Addr: "100.64.0.1"})
+	pc := startDevice(t, n, transport.Peer{ID: "n2", Name: "pc", User: "ana@example.com", Addr: "100.64.0.2"})
+	if _, _, code := linux.run("", "peers", "pair", "pc"); code != 0 {
+		t.Fatal("pair")
+	}
+	if _, _, code := pc.run("", "peers", "accept", "portatil"); code != 0 {
+		t.Fatal("accept")
+	}
+
+	const linuxID, pcEngram, pcOther = "6dd9c393-6c29-43f7-aca5-03e0f3672bb5", "9a1f2b3c-0000-4000-8000-000000000001", "77777777-0000-4000-8000-000000000002"
+	// Las dos sesiones de Claude Code del PC se registran con su hook de inicio.
+	for id, title := range map[string]string{pcEngram: "Engram compartido entre dispositivos", pcOther: "Otra tarea"} {
+		tr := filepath.Join(t.TempDir(), id+".jsonl")
+		_ = os.WriteFile(tr, []byte(`{"type":"ai-title","aiTitle":"`+title+`","sessionId":"`+id+`"}`+"\n"), 0o600)
+		payload := `{"session_id":"` + id + `","transcript_path":"` + filepath.ToSlash(tr) + `","cwd":"/tmp","hook_event_name":"SessionStart","source":"startup"}`
+		if out, _, code := pc.run(payload, "hook", "claudecode", "session-start"); code != 0 || !strings.Contains(out, "Tu id de agente (sesión): "+id) {
+			t.Fatalf("hook de %s: %q", title, out)
+		}
+	}
+
+	type res struct {
+		out  string
+		code int
+	}
+	listen := func(d device, me, timeout string) chan res {
+		ch := make(chan res, 1)
+		go func() {
+			out, _, code := d.run("", "inbox", "wait", "--me", me, "--timeout", timeout)
+			ch <- res{out, code}
+		}()
+		return ch
+	}
+	engram := listen(pc, pcEngram, "20s")
+	other := listen(pc, pcOther, "2s")
+
+	if out, stderr, code := linux.run("", "msg", "pc", "Dime tu id y revisa la nueva update. Mi id es "+linuxID,
+		"--to", "Engram compartido entre dispositivos", "--me", linuxID); code != 0 || !strings.Contains(out, "sesión «Engram compartido entre dispositivos»") {
+		t.Fatalf("msg: %d %q %q", code, out, stderr)
+	}
+	select {
+	case r := <-engram:
+		if r.code != 0 || !strings.Contains(r.out, "revisa la nueva update") || !strings.Contains(r.out, "De la sesión: "+linuxID) {
+			t.Fatalf("la sesión Engram no lo recibió: %d %q", r.code, r.out)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("la sesión Engram no se despertó")
+	}
+	if r := <-other; r.code != errs.ExitUnavailable {
+		t.Fatalf("la otra sesión del PC recibió un mensaje que no era suyo: %d %q", r.code, r.out)
+	}
+
+	// Windows responde por id; Linux, escuchando solo lo suyo, lo recibe.
+	back := listen(linux, linuxID, "20s")
+	if out, stderr, code := pc.run("", "inbox", "reply", "1", "Tú eres "+linuxID+", yo soy "+pcEngram, "--me", pcEngram); code != 0 {
+		t.Fatalf("reply: %d %q %q", code, out, stderr)
+	}
+	select {
+	case r := <-back:
+		if r.code != 0 || !strings.Contains(r.out, "yo soy "+pcEngram) || !strings.Contains(r.out, "Para: "+linuxID) {
+			t.Fatalf("Linux no recibió la respuesta dirigida: %d %q", r.code, r.out)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("Linux no se despertó con la respuesta")
+	}
+	// Filtros en el listado.
+	if out, _, _ := pc.run("", "inbox", "--me", pcOther); !strings.Contains(out, "vacío") {
+		t.Fatalf("inbox --me de la otra sesión debería estar vacío: %q", out)
+	}
+	if out, _, _ := pc.run("", "inbox", "--text", "update"); !strings.Contains(out, "→ Engram compartido") {
+		t.Fatalf("inbox --text: %q", out)
+	}
+}

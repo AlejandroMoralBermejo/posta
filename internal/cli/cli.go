@@ -108,12 +108,12 @@ Comandos:
   net ping   DISPOSITIVO [--port] comprueba que otro dispositivo con Posta responde
   daemon [--port] [--log FICHERO] servicio residente en primer plano
   service install|uninstall|status [--dry-run]  arranque automático con la sesión
-  inbox [--unread]                buzón: traspasos y mensajes recibidos
+  inbox [--unread] [--me ID] [--from X] [--text T]   buzón (filtros: para mí, de, texto)
   inbox read N                    leer un elemento (envuelto como información externa)
   inbox pin  N                    conservarlo tras reiniciar (memoria permanente)
   inbox reply N TEXTO|-           responder a un elemento recibido
-  inbox wait [--timeout 10m] [--from DISPOSITIVO]   esperar a que llegue algo (escucha)
-  msg DISPOSITIVO TEXTO|- [--title]  mensaje al agente de otro dispositivo
+  inbox wait [--timeout 10m] [--me ID] [--from X] [--text T]   esperar a que llegue algo
+  msg DISPOSITIVO TEXTO|- [--to SESIÓN] [--me MI_ID] [--title]  mensaje a otro agente
   peers                           dispositivos emparejados y solicitudes
   peers pair    DISPOSITIVO       pedir emparejamiento (el otro debe aceptarlo)
   peers pending                   solicitudes por aceptar
@@ -702,6 +702,10 @@ func (e *env) runHook(ctx context.Context, args []string) error {
 	defer closeFn()
 	switch args[1] {
 	case "session-start":
+		if sess, closeSess, err := e.openSessions(); err == nil {
+			_ = sess.Record(ctx, in)
+			closeSess()
+		}
 		return claudecode.SessionStart(ctx, svc, in, ProjectName(project), e.sys.Out)
 	case "session-end":
 		return claudecode.SessionEnd(ctx, svc, in)
@@ -1159,7 +1163,37 @@ func (e *env) openInbox(store *sqlitestore.Store) (*inbox.Service, func(), error
 	if err != nil {
 		return nil, nil, err
 	}
-	return inbox.New(box, store, e.sys.BootID, nil), func() { _ = box.Close() }, nil
+	svc := inbox.New(box, store, e.sys.BootID, nil)
+	closers := []func(){func() { _ = box.Close() }}
+	if sess, closeSess, err := e.openSessions(); err == nil {
+		svc.SetNamer(sess.Name)
+		closers = append(closers, closeSess)
+	}
+	return svc, func() {
+		for _, c := range closers {
+			c()
+		}
+	}, nil
+}
+
+// openSessions abre el registro de sesiones de Claude Code (nombres de sesión).
+func (e *env) openSessions() (*claudecode.Sessions, func(), error) {
+	dir, err := e.resolveDataDir()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, nil, err
+	}
+	path := filepath.Join(dir, "claudecode.db")
+	if f, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE, 0o600); err == nil {
+		_ = f.Close()
+	}
+	s, err := claudecode.OpenSessions(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s, func() { _ = s.Close() }, nil
 }
 
 func (e *env) inboxCmd(ctx context.Context, args []string) error {
@@ -1171,6 +1205,9 @@ func (e *env) inboxCmd(ctx context.Context, args []string) error {
 	unread := f.Bool("unread", false, "")
 	waitFor := f.Duration("timeout", 10*time.Minute, "")
 	from := f.String("from", "", "")
+	me := f.String("me", "", "")
+	text := f.String("text", "", "")
+	filter := func() inbox.Filter { return inbox.Filter{Unread: *unread, Me: *me, From: *from, Text: *text} }
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -1189,7 +1226,7 @@ func (e *env) inboxCmd(ctx context.Context, args []string) error {
 	case "wait":
 		wctx, cancel := context.WithTimeout(ctx, *waitFor)
 		defer cancel()
-		it, wrapped, err := box.Wait(wctx, inbox.WaitOptions{From: *from})
+		it, wrapped, err := box.Wait(wctx, inbox.WaitOptions{Filter: filter()})
 		if err != nil {
 			return err
 		}
@@ -1212,9 +1249,16 @@ func (e *env) inboxCmd(ctx context.Context, args []string) error {
 		if !strings.HasPrefix(title, "Re: ") {
 			title = "Re: " + title
 		}
-		return e.msg(ctx, []string{it.FromName, strings.Join(pos[1:], " ")}, title, "")
+		args := []string{it.FromName, strings.Join(pos[1:], " ")}
+		if it.FromSession != "" {
+			args = append(args, "--to", it.FromSession)
+		}
+		if *me != "" {
+			args = append(args, "--me", *me)
+		}
+		return e.msg(ctx, args, title, "")
 	case "list":
-		items, err := box.List(ctx, *unread)
+		items, err := box.Find(ctx, filter())
 		if err != nil {
 			return err
 		}
@@ -1236,7 +1280,11 @@ func (e *env) inboxCmd(ctx context.Context, args []string) error {
 				if it.Pinned {
 					pin = " [fijado]"
 				}
-				fmt.Fprintf(w, "%s #%-4d %-9s de %-20s %s%s\n", mark, it.ID, it.Type, it.From, it.Title, pin)
+				to := ""
+				if it.To != "" {
+					to = " → " + it.To
+				}
+				fmt.Fprintf(w, "%s #%-4d %-9s de %-20s %s%s%s\n", mark, it.ID, it.Type, it.From, it.Title, to, pin)
 			}
 			fmt.Fprintln(w, "\n• sin leer · posta inbox read N")
 		})
@@ -1277,6 +1325,8 @@ func (e *env) msg(ctx context.Context, args []string, title, _ string) error {
 	f := newFlags("msg")
 	port := e.port(f)
 	t := f.String("title", title, "")
+	to := f.String("to", "", "")
+	me := f.String("me", "", "")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -1288,11 +1338,15 @@ func (e *env) msg(ctx context.Context, args []string, title, _ string) error {
 	if err != nil {
 		return err
 	}
-	to, id, err := inbox.Send(ctx, e.sys.Network(*port), pos[0], inbox.Delivery{Type: inbox.TypeMessage, Title: *t, Body: text})
+	dev, id, err := inbox.Send(ctx, e.sys.Network(*port), pos[0], inbox.Delivery{Type: inbox.TypeMessage, Title: *t, Body: text, To: *to, FromSession: *me})
 	if err != nil {
 		return err
 	}
-	return e.emit(*f.json, mcpserver.MsgSendOut{To: to.Name, ID: id}, func(w io.Writer) {
-		fmt.Fprintf(w, "Mensaje entregado en el buzón de %s (#%d).\n", to.Name, id)
+	return e.emit(*f.json, mcpserver.MsgSendOut{To: dev.Name, ID: id}, func(w io.Writer) {
+		dest := dev.Name
+		if *to != "" {
+			dest += " → sesión «" + *to + "»"
+		}
+		fmt.Fprintf(w, "Mensaje entregado en el buzón de %s (#%d).\n", dest, id)
 	})
 }
