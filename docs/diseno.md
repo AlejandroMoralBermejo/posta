@@ -65,74 +65,74 @@ Cada decisión tiene su ADR en `docs/adr/` (issue #2). Formato: decisión, motiv
 - **Decisión:** v1 cubre los dispositivos de una persona. El modelo de datos incluye desde el primer día los campos de origen (dispositivo y persona).
 - **Motivo:** convertir después un modelo de un usuario en uno multiusuario obliga a migraciones costosas; prepararlo ahora es casi gratis.
 - **Descartado:** solo un usuario sin preparar el modelo; equipo completo desde v1 (autenticación y permisos prematuros).
-- **ADR:** `0001-usuarios-y-equipo.md`
+- **ADR:** [`0001-usuarios-y-equipo.md`](adr/0001-usuarios-y-equipo.md)
 
 ### D2 — Modelo de coordinación: sin replicación, paso de mensajes
 - **Decisión:** cada dispositivo es dueño de su memoria. Los contextos se **envían o solicitan explícitamente** (semántica de copia). Después, los agentes se coordinan **solo por mensajes**. Todos los dispositivos son pares simétricos (cualquier dirección). Los agentes pueden trabajar a la vez.
 - **Motivo:** es cómo colaboran dos personas: te paso lo que sé y luego hablamos. "No comuniques compartiendo memoria; comparte memoria comunicándote." Sin estado compartido no hay conflictos de sincronización.
 - **Descartado:** replicación completa estilo Engram sync/cloud (último en escribir gana, tumbas de borrado, fallos #2307, #2222); CRDT (cr-sqlite requiere CGO); tablero de tareas compartido.
-- **ADR:** `0002-sin-replicacion-paso-de-mensajes.md`
+- **ADR:** [`0002-sin-replicacion-paso-de-mensajes.md`](adr/0002-sin-replicacion-paso-de-mensajes.md)
 
 ### D3 — Unidad de contexto: paquete de traspaso
 - **Decisión:** lo que viaja es un paquete redactado por el agente de origen (objetivo, estado, decisiones, siguientes pasos, archivos, referencias). Modos secundarios: sesión completa y memorias filtradas.
 - **Motivo:** el agente receptor necesita ponerse al día rápido, no leer cien memorias. Es el "parte de relevo" de un turno.
 - **Descartado:** sesión completa como modo principal (ruido); solo memorias filtradas (alguien tiene que decidir el filtro).
-- **ADR:** `0003-paquete-de-traspaso.md`
+- **ADR:** [`0003-paquete-de-traspaso.md`](adr/0003-paquete-de-traspaso.md)
 
 ### D4 — Vida de lo recibido: volátil por arranque, con opción de fijar
 - **Decisión:** en el origen, la memoria propia es permanente hasta que el usuario la limpie. En el receptor, lo recibido es **volátil**: se marca con el `boot_id` y su origen, y el servicio lo **borra al arrancar** si pertenece a un arranque anterior. La acción **fijar** lo convierte en permanente.
 - **Motivo:** el usuario quiere que lo recibido exista mientras el equipo está encendido. Limpiar al apagar no es fiable (cortes de luz, cuelgues, reinicios forzados de Windows); limpiar al arrancar sí.
 - **Descartado:** limpieza al apagar; recibido siempre permanente; recibido siempre efímero sin posibilidad de fijar.
-- **ADR:** `0004-vida-de-lo-recibido.md`
+- **ADR:** [`0004-vida-de-lo-recibido.md`](adr/0004-vida-de-lo-recibido.md)
 
 ### D5 — Entrega: buzón pasivo con escucha activada por el humano
 - **Decisión:** por defecto lo recibido espera en el buzón. El humano activa la escucha ("estate atento al buzón"): el agente lanza en segundo plano un comando bloqueante `inbox wait` que termina al llegar algo; Claude Code reactiva al agente cuando un proceso de fondo termina. Alternativa: herramienta MCP bloqueante (congela al agente y tiene límites de tiempo).
 - **Motivo:** control humano; un dispositivo remoto nunca despierta a un agente por su cuenta.
 - **Descartado:** inyección automática en cualquier sesión abierta; lanzar agentes automáticamente desde el servicio (queda para cuando existan permisos finos, #26).
-- **ADR:** `0005-buzon-y-escucha.md`
+- **ADR:** [`0005-buzon-y-escucha.md`](adr/0005-buzon-y-escucha.md)
 
 ### D6 — Agentes: Claude Code primero, núcleo independiente del agente
 - **Decisión:** v1 integra Claude Code. El núcleo solo expone MCP y CLI; todo lo específico (hooks, escucha en segundo plano, skills) va en `adapters/claudecode/`. Ningún concepto de Claude entra en el núcleo ni en el formato de red.
 - **Motivo:** empezar con lo que se usa, sin cerrar la puerta a Codex, OpenCode, Gemini CLI… (#27), ni a parejas de agentes distintos.
 - **Descartado:** solo Claude Code acoplado al núcleo.
-- **ADR:** `0006-agentes-y-adaptadores.md`
+- **ADR:** [`0006-agentes-y-adaptadores.md`](adr/0006-agentes-y-adaptadores.md)
 
 ### D7 — Memoria propia y ligera, inspirada en Engram (no fork)
 - **Decisión:** almacenamiento propio en SQLite + FTS5 (sesiones, memorias, actualización por tema, búsqueda) detrás de un puerto. Engram se usa como manual de referencia (licencia MIT; se conserva su aviso si se copia alguna pieza).
 - **Motivo:** de Engram solo necesitamos la parte sencilla (estimada en 1.500–3.000 líneas). Lo complejo (~85.000 líneas, sincronización entretejida en cada escritura mediante `enqueueSyncMutationTx`) es justo lo que descartamos; podarlo sería cirugía en el núcleo. Además, un fork obliga a cambiar el nombre.
 - **Descartado:** fork con limpieza; usar Engram instalado como dependencia (queda como adaptador futuro, #31).
-- **ADR:** `0007-memoria-propia.md`
+- **ADR:** [`0007-memoria-propia.md`](adr/0007-memoria-propia.md)
 
 ### D8 — Transporte: Tailscale del sistema, P2P
 - **Decisión:** el servicio escucha en la IP Tailscale de la máquina e identifica al remitente con la LocalAPI de Tailscale (`WhoIs`). Requisito: Tailscale instalado y con sesión iniciada en cada dispositivo. Transporte detrás de un puerto.
 - **Motivo:** Tailscale resuelve lo difícil del P2P (descubrimiento, NAT entre redes distintas, cifrado WireGuard, identidad). Usar el del sistema evita dispositivos duplicados en la red y claves extra.
 - **Descartado:** servidor central o "buzón" propio; repositorio git como transporte; `tsnet` integrado (queda como adaptador futuro, #29).
 - **Pendiente de verificar:** `WhoIs` desde Go (`tailscale.com/client/local`) en los tres sistemas.
-- **ADR:** `0008-transporte-tailscale.md`
+- **ADR:** [`0008-transporte-tailscale.md`](adr/0008-transporte-tailscale.md)
 
 ### D9 — Servicio residente por dispositivo
 - **Decisión:** un servicio de usuario por máquina, que arranca con el sistema: es el nodo de red, recibe en el buzón aunque no haya agente abierto, responde a solicitudes de contexto con el último traspaso guardado **sin despertar a ningún agente**, y purga lo volátil al arrancar. Claude Code habla con él por MCP. Arranque automático: `systemd --user` (Linux), Programador de tareas al iniciar sesión (Windows), LaunchAgent de `launchd` (macOS).
 - **Motivo:** sin un proceso permanente, el buzón pasivo no tiene sentido; un único nodo por máquina evita que varias sesiones compitan.
 - **Descartado:** nodo de red solo mientras haya una sesión de agente abierta.
 - **Nota macOS:** los binarios sin firmar descargados quedan bloqueados por Gatekeeper; en v1 se instala desde código o Homebrew.
-- **ADR:** `0009-servicio-residente.md`
+- **ADR:** [`0009-servicio-residente.md`](adr/0009-servicio-residente.md)
 
 ### D10 — Seguridad en cuatro capas
 - **Decisión:** ver sección 7 (modelo de amenazas).
 - **Motivo:** lo recibido entra en el contexto del agente; la inyección de instrucciones es la amenaza principal. El segundo factor lo impone el código, no el criterio del modelo.
 - **Descartado:** confiar en que el agente "pregunte antes" (se ataca precisamente su criterio); aceptar a cualquier dispositivo de la red Tailscale.
-- **ADR:** `0010-seguridad-cuatro-capas.md`
+- **ADR:** [`0010-seguridad-cuatro-capas.md`](adr/0010-seguridad-cuatro-capas.md)
 
 ### D11 — Arquitectura de microkernel
 - **Decisión:** el núcleo solo contiene lo esencial (memoria, búsqueda, eventos con versión, registro de plugins, concesión de permisos y guardián de seguridad). Todo lo demás son plugins. El núcleo **avisa** de lo que ocurre, pero **no sabe quién escucha**.
 - **Motivo:** evitar el problema de Engram (funcionalidad periférica entretejida en el núcleo); cambiar o quitar una funcionalidad debe ser un cambio local.
-- **ADR:** `0011-microkernel.md`
+- **ADR:** [`0011-microkernel.md`](adr/0011-microkernel.md)
 
 ### D12 — Mecanismo de plugins: compilados en el ejecutable
 - **Decisión:** cada plugin es un paquete Go registrado al arrancar con `Register(kernel)`, con una ficha declarada en código. Los plugins como procesos separados quedan para terceros en el futuro (#30).
 - **Motivo:** los plugins los escribimos nosotros; recompilar no es un problema y se gana simplicidad, tipado y un solo ejecutable.
 - **Descartado:** paquete `plugin` nativo de Go (no funciona en Windows); procesos separados por RPC desde v1 (complejidad sin beneficio hoy).
-- **ADR:** `0012-plugins-compilados.md`
+- **ADR:** [`0012-plugins-compilados.md`](adr/0012-plugins-compilados.md)
 
 ---
 
