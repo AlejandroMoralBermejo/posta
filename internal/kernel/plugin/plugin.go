@@ -282,6 +282,13 @@ func (m *Memory) Save(ctx context.Context, in storage.NewObservation) (storage.O
 	return m.store.Save(ctx, in)
 }
 
+func (m *Memory) Update(ctx context.Context, id int64, p storage.Patch) (storage.Observation, error) {
+	if err := m.h.Require(MemoryWrite); err != nil {
+		return storage.Observation{}, err
+	}
+	return m.store.Update(ctx, id, p)
+}
+
 func (m *Memory) Delete(ctx context.Context, id int64) error {
 	if err := m.h.Require(MemoryWrite); err != nil {
 		return err

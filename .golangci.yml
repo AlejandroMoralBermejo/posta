@@ -6,6 +6,13 @@ linters:
     - errorlint
     - unconvert
     - unparam
+  settings:
+    errcheck:
+      # Escribir en la salida de la CLI: si stdout falla no hay nada útil que hacer.
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
 
 formatters:
   enable:

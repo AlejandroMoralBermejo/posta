@@ -5,17 +5,16 @@
 package main
 
 import (
-	"fmt"
+	"context"
 	"os"
+	"os/signal"
 
-	"github.com/AlejandroMoralBermejo/posta/internal/kernel"
+	"github.com/AlejandroMoralBermejo/posta/internal/cli"
 )
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "version" {
-		fmt.Println(kernel.Version)
-		return
-	}
-	fmt.Fprintln(os.Stderr, "uso: posta version")
-	os.Exit(2)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	code := cli.Run(ctx, os.Args[1:], cli.System())
+	stop()
+	os.Exit(code)
 }

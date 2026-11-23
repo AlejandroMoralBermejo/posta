@@ -65,6 +65,7 @@ func Run(t *testing.T, f Factory) {
 	t.Run("MissingObservationIsNotFound", func(t *testing.T) { missing(t, f) })
 	t.Run("TopicKeyUpsertKeepsRevisions", func(t *testing.T) { topicUpsert(t, f) })
 	t.Run("TopicKeyIsScopedByProjectScopeAndOrigin", func(t *testing.T) { topicScoping(t, f) })
+	t.Run("UpdateByIDKeepsRevisions", func(t *testing.T) { updateByID(t, f) })
 	t.Run("DeleteIsSoftAndHidesFromSearch", func(t *testing.T) { softDelete(t, f) })
 	t.Run("SearchMatchesAllWordsIgnoringCaseAndAccents", func(t *testing.T) { searchWords(t, f) })
 	t.Run("SearchFiltersOrdersAndLimits", func(t *testing.T) { searchFilters(t, f) })
@@ -317,4 +318,41 @@ func pinAndPurge(t *testing.T, f Factory) {
 	if n, _ := s.PurgeVolatile(ctx, "boot-B"); n != 0 {
 		t.Fatalf("una segunda purga borró %d", n)
 	}
+}
+
+func ptr(s string) *string { return &s }
+
+func updateByID(t *testing.T, f Factory) {
+	s := open(t, f)
+	o := mustSave(t, s, obs("original", "texto viejo"))
+
+	up, err := s.Update(ctx, o.ID, storage.Patch{Content: ptr("texto nuevo")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if up.ID != o.ID || up.Title != "original" || up.Content != "texto nuevo" || up.Revision != 2 ||
+		!up.UpdatedAt.After(o.UpdatedAt) || !up.CreatedAt.Equal(o.CreatedAt) {
+		t.Fatalf("Update incorrecto: %+v", up)
+	}
+	if res, _ := s.Search(ctx, storage.Query{Text: "nuevo"}); len(res) != 1 {
+		t.Fatalf("el índice no refleja el contenido nuevo: %v", titles(res))
+	}
+	if res, _ := s.Search(ctx, storage.Query{Text: "viejo"}); len(res) != 0 {
+		t.Fatalf("el índice conserva el contenido viejo: %v", titles(res))
+	}
+	// Cambiar solo el tipo no crea revisión.
+	typed, err := s.Update(ctx, o.ID, storage.Patch{Type: ptr("decision")})
+	if err != nil || typed.Type != "decision" || typed.Revision != 2 {
+		t.Fatalf("cambio de tipo: %+v, %v", typed, err)
+	}
+	revs, _ := s.Revisions(ctx, o.ID)
+	if len(revs) != 1 || revs[0].Content != "texto viejo" {
+		t.Fatalf("historial: %+v", revs)
+	}
+	_, err = s.Update(ctx, o.ID, storage.Patch{})
+	errstest.AssertCode(t, err, errs.StorageInvalid)
+	_, err = s.Update(ctx, o.ID, storage.Patch{Title: ptr("  ")})
+	errstest.AssertCode(t, err, errs.StorageInvalid)
+	_, err = s.Update(ctx, 999, storage.Patch{Title: ptr("x")})
+	errstest.AssertCode(t, err, errs.StorageNotFound)
 }

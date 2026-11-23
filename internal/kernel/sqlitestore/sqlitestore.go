@@ -312,6 +312,36 @@ func (s *Store) Get(ctx context.Context, id int64) (storage.Observation, error) 
 	return o, failure(err, "leer memoria")
 }
 
+func (s *Store) Update(ctx context.Context, id int64, p storage.Patch) (storage.Observation, error) {
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		cur, err := scanObs(tx.QueryRowContext(ctx, "SELECT "+obsColumns+" FROM observations WHERE id = ? AND deleted_at IS NULL", id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return errs.Newf(errs.StorageNotFound, "memoria %d", id)
+		}
+		if err != nil {
+			return err
+		}
+		next, textChanged, err := storage.ApplyPatch(cur, p)
+		if err != nil {
+			return err
+		}
+		if textChanged {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO observation_revisions (observation_id, revision, title, content, at) VALUES (?, ?, ?, ?, ?)",
+				cur.ID, cur.Revision, cur.Title, cur.Content, cur.UpdatedAt.UnixNano()); err != nil {
+				return err
+			}
+			next.Revision++
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE observations SET title = ?, content = ?, type = ?, revision = ?, updated_at = ? WHERE id = ?",
+			next.Title, next.Content, next.Type, next.Revision, s.nowNanos(), id)
+		return err
+	})
+	if err != nil {
+		return storage.Observation{}, failure(err, "actualizar memoria")
+	}
+	return s.Get(ctx, id)
+}
+
 func (s *Store) Revisions(ctx context.Context, id int64) ([]storage.Revision, error) {
 	if _, err := s.Get(ctx, id); err != nil {
 		return nil, err
