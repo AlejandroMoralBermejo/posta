@@ -18,6 +18,7 @@ Reglas:
 | `storage.invalid_input` | Datos de memoria o sesión inválidos | 4 | -32602 |
 | `storage.conflict` | La operación choca con el estado actual (por ejemplo, sesión ya cerrada) | 5 | -32009 |
 | `storage.failure` | Fallo del almacenamiento subyacente | 1 | -32603 |
+| `integrity.broken` | El registro no supera la verificación de integridad (alterado o dañado) | 5 | -32009 |
 | `event.unknown` | El evento no existe en el catálogo | 4 | -32602 |
 | `event.handler_failed` | Un suscriptor falló al procesar un evento | 1 | -32603 |
 | `plugin.invalid_manifest` | La ficha del plugin es inválida | 4 | -32602 |

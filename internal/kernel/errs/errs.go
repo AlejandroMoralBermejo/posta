@@ -74,6 +74,8 @@ var (
 	StorageInvalid  = def("storage.invalid_input", "Datos de memoria o sesión inválidos", ExitInvalid, MCPInvalidParams)
 	StorageConflict = def("storage.conflict", "La operación choca con el estado actual (por ejemplo, sesión ya cerrada)", ExitConflict, MCPConflict)
 	StorageFailure  = def("storage.failure", "Fallo del almacenamiento subyacente", ExitInternal, MCPInternal)
+	// IntegrityBroken: un registro encadenado no supera la verificación.
+	IntegrityBroken = def("integrity.broken", "El registro no supera la verificación de integridad (alterado o dañado)", ExitConflict, MCPConflict)
 
 	EventUnknown       = def("event.unknown", "El evento no existe en el catálogo", ExitInvalid, MCPInvalidParams)
 	EventHandlerFailed = def("event.handler_failed", "Un suscriptor falló al procesar un evento", ExitInternal, MCPInternal)

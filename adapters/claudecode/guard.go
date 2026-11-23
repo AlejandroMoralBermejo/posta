@@ -66,6 +66,12 @@ func postaTool(name string) string {
 	return ""
 }
 
+// forgedHook reconoce la invocación de los hooks que alteran la confianza o
+// la contaminación. Los demás (session-start, pre/post-tool-use) son
+// inofensivos a mano, y mencionar «hook claudecode» en código o
+// documentación no es invocarlo.
+var forgedHook = regexp.MustCompile(`hook\s+claudecode\s+["']?(user-prompt|session-end)\b`)
+
 func normPath(s string) string { return strings.ToLower(strings.ReplaceAll(s, `\`, "/")) }
 
 // Classify traduce una llamada a herramienta de Claude Code en una acción
@@ -76,8 +82,9 @@ func Classify(in GuardInput, protected []string) guard.Action {
 	a := guard.Action{Tool: in.ToolName}
 	input := normPath(inputText(in.ToolInput))
 	switch {
-	case shells[in.ToolName] && strings.Contains(input, strings.TrimSpace(hookMarker)):
-		// Ejecutar a mano un hook de Posta es la forma de falsificar un /confiar.
+	case shells[in.ToolName] && forgedHook.MatchString(input):
+		// Ejecutar a mano el hook que concede confianza (user-prompt) o el
+		// que borra la contaminación (session-end) sería falsificarlos.
 		a.TrustCommand = true
 	case promptInjectors[in.ToolName] && strings.Contains(input, TrustCommandName):
 		a.TrustCommand = true

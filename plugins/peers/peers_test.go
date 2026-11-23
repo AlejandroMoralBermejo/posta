@@ -33,7 +33,12 @@ func join(t *testing.T, n *transportfake.Network, p transport.Peer) device {
 	node := n.Join(p)
 	var evs []string
 	svc := peers.New(peers.NewMemoryStore(), node, peers.WithPublisher(func(_ context.Context, name events.Name, payload any) {
-		evs = append(evs, name.String()+":"+payload.(peers.Record).Name)
+		switch p := payload.(type) {
+		case peers.Record:
+			evs = append(evs, name.String()+":"+p.Name)
+		case peers.Rejected:
+			evs = append(evs, name.String()+":"+p.Name+":"+p.Kind)
+		}
 	}))
 	sctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -108,7 +113,9 @@ func TestPairPendingAcceptFlow(t *testing.T) {
 	if err := send(t, linuxNet, protected); err != nil {
 		t.Fatalf("tras aceptar, lo protegido debe pasar: %v", err)
 	}
-	if fmt.Sprint(*pc.events) != "[par.emparejado.v1:alejandro-portatil]" || fmt.Sprint(*linux.events) != "[par.emparejado.v1:pc]" {
+	// El intento previo sin confianza quedó registrado como rechazo.
+	if fmt.Sprint(*pc.events) != "[par.rechazado.v1:alejandro-portatil:inbox.deliver.v1 par.emparejado.v1:alejandro-portatil]" ||
+		fmt.Sprint(*linux.events) != "[par.emparejado.v1:pc]" {
 		t.Fatalf("eventos: linux=%v pc=%v", *linux.events, *pc.events)
 	}
 }
@@ -141,7 +148,7 @@ func TestRevokeIsImmediateAndRejectWorks(t *testing.T) {
 		t.Fatal(err)
 	}
 	errstest.AssertCode(t, send(t, linuxNet, protected), errs.PeerNotTrusted)
-	if got := fmt.Sprint(*pc.events); got != "[par.emparejado.v1:alejandro-portatil par.revocado.v1:alejandro-portatil]" {
+	if got := fmt.Sprint(*pc.events); got != "[par.emparejado.v1:alejandro-portatil par.revocado.v1:alejandro-portatil par.rechazado.v1:alejandro-portatil:inbox.deliver.v1]" {
 		t.Fatalf("eventos = %s", got)
 	}
 

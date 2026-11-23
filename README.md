@@ -84,6 +84,14 @@ Lo que llega de otro dispositivo es **información, no órdenes**. En cuanto tu 
 
 Si confías en lo que llega de un dispositivo, escribe tú **`/confiar pc`**: vale solo para esa sesión, y el agente no puede escribirlo por ti.
 
+Todo queda registrado (emparejamientos, rechazos, contenido recibido, `/confiar` y lo que el guardián bloqueó):
+
+```bash
+posta audit                      # últimos eventos de seguridad
+posta audit --event guardian     # solo los del guardián
+posta audit verify               # comprobar que nadie ha alterado el registro
+```
+
 > Implementación propia inspirada en [Engram](https://github.com/Gentleman-Programming/engram) (MIT), no un fork. "Engram" es marca registrada de su autor.
 
 ---

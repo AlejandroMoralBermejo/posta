@@ -47,6 +47,13 @@ type Service struct {
 // Option configura el servicio.
 type Option func(*Service)
 
+// Rejected es el contenido de par.rechazado.v1.
+type Rejected struct {
+	Name string `json:"name"`
+	User string `json:"user"`
+	Kind string `json:"kind"`
+}
+
 // WithClock sustituye el reloj.
 func WithClock(now func() time.Time) Option { return func(s *Service) { s.now = now } }
 
@@ -270,6 +277,7 @@ func (s *Service) Gate(open map[string]bool, next transport.Handler) transport.H
 				return transport.Response{}, err
 			}
 			if !ok {
+				s.publish(ctx, events.ParRechazadoV1, Rejected{Name: from.Name, User: from.User, Kind: req.Kind})
 				return transport.Response{}, errs.Newf(errs.PeerNotTrusted, "%s (%s) no está emparejado; en %s: posta peers pair", from.Name, from.User, from.Name)
 			}
 		}

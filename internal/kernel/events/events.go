@@ -48,6 +48,11 @@ var (
 	// Confianza entre dispositivos (capa 1 de seguridad, ADR 0010).
 	ParEmparejadoV1 = def("par.emparejado", 1)
 	ParRevocadoV1   = def("par.revocado", 1)
+	ParRechazadoV1  = def("par.rechazado", 1) // petición de un dispositivo sin confianza
+	// Guardián de contaminación (capa 3, ADR 0023).
+	GuardianContaminadaV1 = def("guardian.contaminada", 1) // una sesión recibió contenido externo
+	GuardianConfianzaV1   = def("guardian.confianza", 1)   // el humano concedió /confiar
+	GuardianDecisionV1    = def("guardian.decision", 1)    // el guardián pidió aprobación o bloqueó
 )
 
 // Lookup resuelve un nombre textual (por ejemplo, de la ficha de un plugin).
