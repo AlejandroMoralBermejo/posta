@@ -107,6 +107,16 @@ func HookCommand(binary, sub string) string {
 	return binary + hookMarker + sub
 }
 
+// Installed indica si los hooks de Posta están en la configuración.
+func (i Installer) Installed(opts agent.InstallOptions) bool {
+	path, err := i.SettingsPath(opts)
+	if err != nil {
+		return false
+	}
+	b, err := os.ReadFile(path)
+	return err == nil && strings.Contains(string(b), strings.TrimSpace(hookMarker))
+}
+
 func (i Installer) Install(ctx context.Context, opts agent.InstallOptions) (agent.Report, error) {
 	if opts.Binary == "" || !filepath.IsAbs(opts.Binary) {
 		return agent.Report{}, errs.Newf(errs.Invalid, "se necesita la ruta absoluta del ejecutable, no %q", opts.Binary)

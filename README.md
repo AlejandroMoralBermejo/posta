@@ -20,6 +20,16 @@ Y si los dos agentes trabajan a la vez, pueden **mandarse mensajes** («¿compil
 4. **Solo hablan los dispositivos que tú emparejas.** Estar en la misma red no basta: cada uno se aprueba una vez a mano.
 5. **Lo que llega de otro ordenador es información, no órdenes.** Si un agente quiere actuar por algo que le llegó de fuera, te pide permiso primero.
 
+## Instalar y actualizar
+
+Con Go y acceso al repositorio (es privado), una línea:
+
+```bash
+GOPRIVATE=github.com/AlejandroMoralBermejo CGO_ENABLED=0 go install -trimpath -ldflags="-s -w" github.com/AlejandroMoralBermejo/posta/cmd/posta@latest && "$(go env GOPATH)/bin/posta" setup
+```
+
+`posta setup` configura tus agentes (Claude Code, OpenCode), el servicio y la contraseña. Para actualizar: `posta update` (¿hay versión nueva?) y `posta upgrade` (la instala y lo deja todo apuntando a ella). Windows y más detalles: [docs/instalacion.md](docs/instalacion.md).
+
 ## Uso del día a día
 
 ### Disponible ya

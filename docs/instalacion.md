@@ -8,7 +8,32 @@ Guía para instalar Posta desde el código en **Linux, macOS o Windows** y compr
 - **Git.**
 - **Tailscale instalado y con sesión iniciada.** `tailscale status` debe mostrar el dispositivo conectado.
 
-## Instalar
+## Instalar (una línea)
+
+El repositorio es privado: Go lo descarga con **tu acceso de git** al repositorio (`GOPRIVATE`), sin otros programas. Después, `posta setup` configura tus agentes (Claude Code, OpenCode), el servicio y la contraseña.
+
+**Linux / macOS:**
+
+```bash
+GOPRIVATE=github.com/AlejandroMoralBermejo CGO_ENABLED=0 go install -trimpath -ldflags="-s -w" github.com/AlejandroMoralBermejo/posta/cmd/posta@latest && "$(go env GOPATH)/bin/posta" setup
+```
+
+**Windows (PowerShell):**
+
+```powershell
+$env:GOPRIVATE="github.com/AlejandroMoralBermejo"; $env:CGO_ENABLED="0"; go install -trimpath -ldflags="-s -w" github.com/AlejandroMoralBermejo/posta/cmd/posta@latest; & "$(go env GOPATH)\bin\posta.exe" setup
+```
+
+`go install` deja el binario en `$(go env GOPATH)/bin` (normalmente `~/go/bin`): añádelo a tu `PATH` si no lo está.
+
+## Actualizar
+
+```bash
+posta update     # ¿hay una versión nueva?
+posta upgrade    # compila la última, sustituye este binario, reinicia el servicio y regenera los hooks y el plugin de tus agentes
+```
+
+## Instalar desde el código (desarrollo)
 
 ```bash
 git clone https://github.com/AlejandroMoralBermejo/posta.git

@@ -37,6 +37,7 @@ Cada decisión de diseño relevante tiene un ADR. Un ADR **nunca se borra**: si 
 | [0029](0029-opencode.md) | Integración con OpenCode | accepted |
 | [0030](0030-lista-dorada.md) | Lista dorada (confianza plena) | accepted |
 | [0031](0031-contrasena-y-lista-negra.md) | Contraseña de Posta y lista negra | accepted |
+| [0032](0032-instalar-y-actualizar.md) | Instalar y actualizar (estilo gentle-ai) | accepted |
 
 ## Plantilla
 
