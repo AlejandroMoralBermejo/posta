@@ -42,10 +42,16 @@ type Service struct {
 	net     transport.Transport
 	now     func() time.Time
 	publish func(ctx context.Context, name events.Name, payload any)
+	// pairingOpen: si devuelve false, no se admiten solicitudes nuevas.
+	pairingOpen func() bool
 }
 
 // Option configura el servicio.
 type Option func(*Service)
+
+// WithPairingOpen indica si se admiten solicitudes de emparejamiento nuevas
+// (configuración seguridad.aceptar_emparejamientos). Por defecto, sí.
+func WithPairingOpen(open func() bool) Option { return func(s *Service) { s.pairingOpen = open } }
 
 // Rejected es el contenido de par.rechazado.v1.
 type Rejected struct {
@@ -227,6 +233,10 @@ func (s *Service) HandlePairRequest(ctx context.Context, from transport.Peer) (t
 			return transport.Response{}, err
 		}
 		return reply("trusted")
+	}
+	if s.pairingOpen != nil && !s.pairingOpen() {
+		s.publish(ctx, events.ParRechazadoV1, Rejected{Name: from.Name, User: from.User, Kind: KindPairRequest})
+		return transport.Response{}, errs.New(errs.PeerNotTrusted, "este dispositivo no admite emparejamientos nuevos")
 	}
 	pending, err := s.Pending(ctx)
 	if err != nil {

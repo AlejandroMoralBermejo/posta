@@ -53,6 +53,7 @@ var (
 	GuardianContaminadaV1 = def("guardian.contaminada", 1) // una sesión recibió contenido externo
 	GuardianConfianzaV1   = def("guardian.confianza", 1)   // el humano concedió /confiar
 	GuardianDecisionV1    = def("guardian.decision", 1)    // el guardián pidió aprobación o bloqueó
+	ConfigCambiadaV1      = def("config.cambiada", 1)      // el humano cambió la configuración
 )
 
 // Lookup resuelve un nombre textual (por ejemplo, de la ficha de un plugin).

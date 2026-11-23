@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/adapters/claudecode"
 
 	"github.com/AlejandroMoralBermejo/posta/internal/bootid"
+	"github.com/AlejandroMoralBermejo/posta/internal/config"
 	"github.com/AlejandroMoralBermejo/posta/internal/daemon"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs"
@@ -132,9 +134,11 @@ Comandos:
   audit [--event E] [--since 24h] [--text T] [--limit N]   registro de seguridad
   audit verify                    comprobar que el registro no se ha alterado
   tui                             panel de terminal: buzón, dispositivos y auditoría (solo lectura)
+  config                          ver la configuración (ruta: config path)
+  config get CLAVE | set CLAVE VALOR   leer o cambiar un ajuste (p. ej. seguridad.perfil estricto)
 
 Opciones comunes: --json (salida JSON). "-" en --content lee de la entrada estándar.
-Entorno: POSTA_DATA_DIR, POSTA_PROJECT.
+Entorno: POSTA_DATA_DIR, POSTA_CONFIG_DIR, POSTA_PROJECT, POSTA_PORT.
 `
 
 type usageError struct{ msg string }
@@ -232,6 +236,8 @@ func run(ctx context.Context, args []string, sys IO) error {
 		return e.audit(ctx, rest[1:])
 	case "tui":
 		return e.tui(ctx)
+	case "config":
+		return e.configCmd(ctx, rest[1:])
 	}
 	return usageError{fmt.Sprintf("comando desconocido %q", rest[0])}
 }
@@ -244,7 +250,7 @@ func (e *env) resolveProject() (string, error) {
 	if err != nil {
 		return "", errs.Wrap(errs.Internal, err, "directorio actual")
 	}
-	return DetectProject(wd, e.sys.Getenv), nil
+	return DetectProject(wd, e.sys.Getenv, e.settings().Inbox.DefaultProject), nil
 }
 
 func (e *env) resolveDataDir() (string, error) {
@@ -300,10 +306,7 @@ func (e *env) mcp(ctx context.Context) error {
 	}
 	defer closeInbox()
 	svc := memory.New(store, events.NewBus(nil))
-	port := tailscale.DefaultPort
-	if p, err := strconv.Atoi(e.sys.Getenv("POSTA_PORT")); err == nil && p > 0 {
-		port = p
-	}
+	port := e.defaultPort()
 	network := func() transport.Transport { return e.sys.Network(port) }
 	return mcpserver.New(svc, project, kernel.Version, mcpserver.WithInbox(box), mcpserver.WithNetwork(network)).Run(ctx, &mcp.StdioTransport{})
 }
@@ -717,7 +720,7 @@ func (e *env) runHook(ctx context.Context, args []string) error {
 	_ = json.Unmarshal(raw, &gi)
 	switch args[1] {
 	case "post-tool-use":
-		origins := claudecode.Taints(gi.ToolResponse)
+		origins := e.taintOrigins(ctx, claudecode.TaintSources(gi.ToolResponse))
 		if len(origins) == 0 {
 			return nil
 		}
@@ -764,7 +767,7 @@ func (e *env) runHook(ctx context.Context, args []string) error {
 				return err
 			}
 		}
-		project = DetectProject(dir, e.sys.Getenv)
+		project = DetectProject(dir, e.sys.Getenv, e.settings().Inbox.DefaultProject)
 	}
 	svc, closeFn, err := e.open()
 	if err != nil {
@@ -815,6 +818,9 @@ func (e *env) protectedPaths() []string {
 	if dir, err := e.resolveDataDir(); err == nil {
 		out = append(out, dir)
 	}
+	if dir, err := config.Dir(runtime.GOOS, e.sys.Getenv); err == nil {
+		out = append(out, dir) // la configuración: el agente no puede bajarse la seguridad
+	}
 	return append(out, "/.claude/settings")
 }
 
@@ -836,6 +842,7 @@ func (e *env) preToolUse(ctx context.Context, raw []byte) {
 		return
 	}
 	defer func() { _ = g.Close() }()
+	g.SetApproval(e.settings().Security.AskApproval)
 	verdict = g.Decide(ctx, in.SessionID, claudecode.Classify(gi, e.protectedPaths()))
 	if verdict.Decision != guard.Allow {
 		bus, closeBus := e.securityBus(io.Discard) // la auditoría nunca cambia la decisión
@@ -850,6 +857,9 @@ func (e *env) trustPrompt(ctx context.Context, session, prompt string) error {
 	device, ok := claudecode.TrustPrompt(prompt)
 	if !ok {
 		return nil
+	}
+	if !e.settings().Security.AllowTrust {
+		return claudecode.WritePromptContext(e.sys.Out, "Posta: /confiar está desactivado en la configuración (seguridad.permitir_confiar). No se ha concedido confianza; cada acción seguirá pidiendo aprobación.")
 	}
 	g, err := e.openGuard()
 	if err != nil {
@@ -909,6 +919,9 @@ func (e *env) securityBus(errOut io.Writer) (*events.Bus, func()) {
 	bus := events.NewBus(func(sub string, ev events.Event, err error) {
 		fmt.Fprintf(errOut, "posta: %s: %v\n", sub, err)
 	})
+	if !e.settings().Security.Audit {
+		return bus, func() {} // auditoría desactivada en la configuración
+	}
 	path, err := e.auditPath()
 	if err != nil {
 		fmt.Fprintf(errOut, "posta: auditoría no disponible: %v\n", err)
@@ -986,6 +999,136 @@ func (e *env) audit(ctx context.Context, args []string) error {
 			fmt.Fprintf(w, "%4d  %s  %-26s %s\n", en.Seq, en.At.Local().Format("2006-01-02 15:04:05"), en.Event, oneLine(string(en.Payload), 120))
 		}
 	})
+}
+
+// ---- configuración --------------------------------------------------------------
+
+func (e *env) configPath() (string, error) {
+	dir, err := config.Dir(runtime.GOOS, e.sys.Getenv)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, config.FileName), nil
+}
+
+// settings lee la configuración en cada uso, para que los cambios valgan al
+// momento. Si el archivo no es válido se usa la configuración por defecto
+// (la segura) y se avisa: nunca se ignora en silencio.
+func (e *env) settings() config.Config {
+	path, err := e.configPath()
+	if err != nil {
+		return config.Default()
+	}
+	c, err := config.Load(path)
+	if err != nil {
+		fmt.Fprintf(e.sys.Err, "posta: configuración no válida, se usan los valores por defecto: %v\n", err)
+	}
+	return c
+}
+
+// taintOrigins decide qué orígenes contaminan la sesión. Con
+// seguridad.mis_dispositivos_son_externos = false, lo que llega de
+// dispositivos de tu misma cuenta no contamina. Si no se puede saber cuál
+// es tu cuenta, todo contamina (fallo seguro).
+func (e *env) taintOrigins(ctx context.Context, sources []claudecode.Source) []string {
+	own := ""
+	if !e.settings().Security.OwnDevicesTaint && len(sources) > 0 && e.sys.Network != nil {
+		c, cancel := context.WithTimeout(ctx, 2*time.Second)
+		if self, err := e.sys.Network(e.defaultPort()).Self(c); err == nil {
+			own = strings.ToLower(strings.TrimSpace(self.User))
+		}
+		cancel()
+	}
+	set := map[string]bool{}
+	for _, s := range sources {
+		if own != "" && s.User == own {
+			continue
+		}
+		set[s.Device] = true
+	}
+	out := make([]string, 0, len(set))
+	for d := range set {
+		out = append(out, d)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (e *env) configCmd(ctx context.Context, args []string) error {
+	f := newFlags("config")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	path, err := e.configPath()
+	if err != nil {
+		return err
+	}
+	cur, loadErr := config.Load(path)
+	sub := "show"
+	if len(pos) > 0 {
+		sub = pos[0]
+	}
+	switch {
+	case sub == "path" && len(pos) == 1:
+		fmt.Fprintln(e.sys.Out, path)
+		return nil
+	case sub == "show" && len(pos) <= 1:
+		if loadErr != nil {
+			return loadErr
+		}
+		return e.emit(*f.json, cur.Entries(), func(w io.Writer) {
+			fmt.Fprintf(w, "Configuración (%s):\n\n", path)
+			for _, en := range cur.Entries() {
+				fmt.Fprintf(w, "  %-40s %-14s %s\n", en.Key, en.Value, "# "+en.Help)
+			}
+			fmt.Fprintln(w, "\nCámbiala con: posta config set CLAVE VALOR")
+		})
+	case sub == "get" && len(pos) == 2:
+		if loadErr != nil {
+			return loadErr
+		}
+		v, err := cur.Get(pos[1])
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(e.sys.Out, v)
+		return nil
+	case sub == "set" && len(pos) == 3:
+		if loadErr != nil {
+			return loadErr // no se sobrescribe un archivo que no se entiende
+		}
+		next, err := cur.Set(pos[1], pos[2])
+		if err != nil {
+			return err
+		}
+		// El bus se crea con la configuración ANTERIOR: desactivar la
+		// auditoría también queda auditado.
+		bus, closeBus := e.securityBus(e.sys.Err)
+		defer closeBus()
+		if err := config.Save(path, next); err != nil {
+			return err
+		}
+		for i, before := range cur.Entries() {
+			after := next.Entries()[i]
+			if before.Value != after.Value {
+				publisher(bus)(ctx, events.ConfigCambiadaV1, map[string]string{"key": after.Key, "old": before.Value, "new": after.Value})
+				fmt.Fprintf(e.sys.Out, "✓ %s: %s → %s\n", after.Key, before.Value, after.Value)
+			}
+		}
+		if strings.EqualFold(strings.TrimSpace(pos[1]), "servicio.arranque_automatico") && cur.Service.Autostart != next.Service.Autostart {
+			action := "uninstall"
+			if next.Service.Autostart {
+				action = "install"
+			}
+			return e.service(ctx, []string{action})
+		}
+		if strings.HasPrefix(strings.ToLower(pos[1]), "servicio.puerto") {
+			fmt.Fprintln(e.sys.Out, "· el puerto nuevo se aplica al reiniciar el servicio: posta service install")
+		}
+		return nil
+	}
+	return usageError{"uso: posta config [show] | config path | config get CLAVE | config set CLAVE VALOR"}
 }
 
 // ---- panel de terminal ---------------------------------------------------------
@@ -1131,12 +1274,17 @@ func (e *env) projectRename(ctx context.Context, args []string) error {
 
 // ---- red ---------------------------------------------------------------------------
 
-func (e *env) port(f flags) *int {
-	def := tailscale.DefaultPort
+func (e *env) port(f flags) *int { return f.Int("port", e.defaultPort(), "") }
+
+// defaultPort: POSTA_PORT; si no, servicio.puerto de la configuración.
+func (e *env) defaultPort() int {
 	if p, err := strconv.Atoi(e.sys.Getenv("POSTA_PORT")); err == nil && p > 0 {
-		def = p
+		return p
 	}
-	return f.Int("port", def, "")
+	if p := e.settings().Service.Port; p > 0 {
+		return p
+	}
+	return tailscale.DefaultPort
 }
 
 func (e *env) net(ctx context.Context, args []string) error {
@@ -1218,7 +1366,8 @@ func (e *env) openPeers(tr transport.Transport) (*peers.Service, func(), error) 
 		return nil, nil, err
 	}
 	bus, closeBus := e.securityBus(e.sys.Err)
-	return peers.New(store, tr, peers.WithPublisher(publisher(bus))), func() { closeBus(); _ = store.Close() }, nil
+	open := func() bool { return e.settings().Security.AcceptPairing } // se relee: los cambios valen al momento
+	return peers.New(store, tr, peers.WithPublisher(publisher(bus)), peers.WithPairingOpen(open)), func() { closeBus(); _ = store.Close() }, nil
 }
 
 var stateLabel = map[string]string{
@@ -1372,7 +1521,7 @@ func (e *env) runDaemon(ctx context.Context, tr transport.Transport, log io.Writ
 	defer closeInbox()
 	bus, closeBus := e.securityBus(log)
 	defer closeBus()
-	return daemon.Run(ctx, daemon.Config{Store: store, Bus: bus, Net: tr, Peers: peerSvc, Inbox: box,
+	return daemon.Run(ctx, daemon.Config{Store: store, Bus: bus, Net: tr, Peers: peerSvc, Inbox: box, KeepReceived: !e.settings().Inbox.PurgeOnBoot,
 		Handoff: handoff.NewResponder(store), BootID: boot, Version: kernel.Version, Log: log})
 }
 

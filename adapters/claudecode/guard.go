@@ -89,8 +89,15 @@ func Classify(in GuardInput, protected []string) guard.Action {
 	case promptInjectors[in.ToolName] && strings.Contains(input, TrustCommandName):
 		a.TrustCommand = true
 	}
+	// En las herramientas de archivos lo que cuenta es la ruta de destino,
+	// no el contenido: escribir código o documentación que MENCIONA una ruta
+	// protegida no es tocarla. En el resto (comandos, etc.) cuenta todo.
+	targets := input
+	if fileTools[in.ToolName] {
+		targets = normPath(pathFields(in.ToolInput))
+	}
 	for _, p := range protected {
-		if p = normPath(strings.TrimSpace(p)); p != "" && strings.Contains(input, p) {
+		if p = normPath(strings.TrimSpace(p)); p != "" && strings.Contains(targets, p) {
 			a.ProtectedTarget, a.ProtectedSummary = true, p
 			break
 		}
@@ -101,6 +108,29 @@ func Classify(in GuardInput, protected []string) guard.Action {
 		a.ReadOnly = readOnlyTools[in.ToolName]
 	}
 	return a
+}
+
+// fileTools son las herramientas cuyo objetivo es una ruta.
+var fileTools = map[string]bool{
+	"Read": true, "Write": true, "Edit": true, "MultiEdit": true,
+	"NotebookEdit": true, "NotebookRead": true, "Glob": true, "Grep": true, "LS": true,
+}
+
+// pathFields junta los campos de ruta de la entrada de una herramienta de
+// archivos.
+func pathFields(raw json.RawMessage) string {
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return string(raw) // ilegible: se mira todo (seguro)
+	}
+	var b strings.Builder
+	for _, k := range []string{"file_path", "notebook_path", "path"} {
+		if s, ok := m[k].(string); ok {
+			b.WriteString(s)
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
 }
 
 // inputText junta los textos de la entrada de una herramienta (ya
@@ -118,26 +148,59 @@ func inputText(raw json.RawMessage) string {
 // openingTag reconoce la etiqueta de apertura del envoltorio de contenido
 // externo. Dentro del contenido la etiqueta está neutralizada, así que lo
 // que encaja aquí lo puso Posta (o, como mucho, contamina de más: seguro).
-var openingTag = regexp.MustCompile(`<` + regexp.QuoteMeta(untrusted.Tag) + `\s[^>]*?origen="([^"]*)"`)
+var (
+	openingTag = regexp.MustCompile(`<` + regexp.QuoteMeta(untrusted.Tag) + `\s[^>]*>`)
+	tagAttr    = regexp.MustCompile(`([a-z]+)="([^"]*)"`)
+)
 
-// Taints devuelve los dispositivos de origen del contenido externo que
-// aparece en la respuesta de una herramienta.
-func Taints(response json.RawMessage) []string {
+// Source es el origen de un bloque de contenido externo.
+type Source struct {
+	Device string // dispositivo (atributo origen)
+	User   string // cuenta propietaria (atributo usuario)
+}
+
+// TaintSources devuelve los orígenes (dispositivo y cuenta) del contenido
+// externo que aparece en la respuesta de una herramienta.
+func TaintSources(response json.RawMessage) []Source {
 	var v any
 	if json.Unmarshal(response, &v) != nil {
 		v = string(response)
 	}
-	set := map[string]bool{}
+	set := map[Source]bool{}
 	walkStrings(v, func(s string) {
-		for _, m := range openingTag.FindAllStringSubmatch(s, -1) {
-			if o := strings.TrimSpace(m[1]); o != "" {
-				set[strings.ToLower(o)] = true
+		for _, tag := range openingTag.FindAllString(s, -1) {
+			var src Source
+			for _, a := range tagAttr.FindAllStringSubmatch(tag, -1) {
+				switch a[1] {
+				case "origen":
+					src.Device = strings.ToLower(strings.TrimSpace(a[2]))
+				case "usuario":
+					src.User = strings.ToLower(strings.TrimSpace(a[2]))
+				}
+			}
+			if src.Device != "" {
+				set[src] = true
 			}
 		}
 	})
+	out := make([]Source, 0, len(set))
+	for s := range set {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Device+out[i].User < out[j].Device+out[j].User })
+	return out
+}
+
+// Taints devuelve los dispositivos de origen del contenido externo que
+// aparece en la respuesta de una herramienta.
+func Taints(response json.RawMessage) []string {
+	set := map[string]bool{}
+	for _, s := range TaintSources(response) {
+		set[s.Device] = true
+	}
 	out := make([]string, 0, len(set))
-	for o := range set {
-		out = append(out, o)
+	for d := range set {
+		out = append(out, d)
 	}
 	sort.Strings(out)
 	return out

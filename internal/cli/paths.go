@@ -52,8 +52,9 @@ func ProjectName(s string) string {
 }
 
 // DetectProject: POSTA_PROJECT; si no, el nombre del remoto "origin" de git;
-// si no, la carpeta raíz del repositorio; si no, la carpeta actual.
-func DetectProject(dir string, getenv func(string) string) string {
+// si no, la carpeta raíz del repositorio; si no, fallback (proyecto por
+// defecto de la configuración) o, si está vacío, la carpeta actual.
+func DetectProject(dir string, getenv func(string) string, fallback ...string) string {
 	if p := getenv("POSTA_PROJECT"); p != "" {
 		return ProjectName(p)
 	}
@@ -62,6 +63,9 @@ func DetectProject(dir string, getenv func(string) string) string {
 	}
 	if out, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output(); err == nil && len(out) > 0 {
 		return ProjectName(string(out))
+	}
+	if len(fallback) > 0 && strings.TrimSpace(fallback[0]) != "" {
+		return ProjectName(fallback[0])
 	}
 	return ProjectName(dir)
 }

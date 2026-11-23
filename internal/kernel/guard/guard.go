@@ -52,9 +52,15 @@ type Verdict struct {
 
 // Guard mantiene el estado de contaminación y confianza por sesión.
 type Guard struct {
-	db  *sql.DB
-	now func() time.Time
+	db       *sql.DB
+	now      func() time.Time
+	approval bool
 }
+
+// SetApproval activa o desactiva pedir aprobación en sesiones contaminadas
+// (configuración seguridad.pedir_aprobacion). Lo protegido y la
+// autoconfianza siguen bloqueados siempre: no dependen de esto.
+func (g *Guard) SetApproval(on bool) { g.approval = on }
 
 // Open abre (o crea) el estado del guardián (guard.db).
 func Open(path string, now func() time.Time) (*Guard, error) {
@@ -72,7 +78,7 @@ CREATE TABLE IF NOT EXISTS trusts (session TEXT NOT NULL, origin TEXT NOT NULL, 
 		_ = db.Close()
 		return nil, errs.Wrap(errs.StorageFailure, err, "esquema del guardián")
 	}
-	return &Guard{db: db, now: now}, nil
+	return &Guard{db: db, now: now, approval: true}, nil
 }
 
 // Close cierra el estado.
@@ -170,6 +176,9 @@ func (g *Guard) Decide(ctx context.Context, session string, a Action) Verdict {
 	}
 	if a.ReadOnly {
 		return Verdict{Decision: Allow}
+	}
+	if !g.approval {
+		return Verdict{Decision: Allow, Reason: "aprobación desactivada en la configuración (seguridad.pedir_aprobacion)"}
 	}
 	ok := map[string]bool{}
 	for _, t := range trusted {
