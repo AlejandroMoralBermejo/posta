@@ -27,6 +27,18 @@ Herramientas MCP (mismos nombres que Engram, ADR 0015): `mem_save`, `mem_search`
 
 Datos: `POSTA_DATA_DIR`, o por defecto `~/.local/share/posta` (Linux), `~/Library/Application Support/posta` (macOS), `%LOCALAPPDATA%\posta` (Windows). Proyecto: remoto `origin` de git, o `POSTA_PROJECT` / `--project`. Códigos de salida: [docs/errores.md](docs/errores.md).
 
+## Integración con Claude Code
+
+```bash
+posta install claudecode --dry-run   # ver qué cambiaría
+posta install claudecode             # hooks SessionStart/SessionEnd + servidor MCP (ámbito de usuario)
+posta uninstall claudecode
+```
+
+- Hooks en `~/.claude/settings.json` (o `$CLAUDE_CONFIG_DIR`), con copia de seguridad `settings.json.posta-backup-<fecha>`. Es idempotente y respeta los hooks ajenos.
+- Servidor MCP registrado con `claude mcp add --scope user posta -- <ruta>/posta mcp`.
+- Al empezar una sesión, el agente recibe el último resumen y las memorias recientes del proyecto. Un hook que falla nunca interrumpe la sesión: avisa por stderr.
+
 ## Desarrollo
 
 Requisitos: Go 1.26+. Todo se compila con `CGO_ENABLED=0` (sin dependencias de C).

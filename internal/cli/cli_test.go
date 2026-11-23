@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,10 +17,23 @@ import (
 type harness struct {
 	t   *testing.T
 	env map[string]string
+	reg *recRegistrar
+	bin string
+}
+
+type recRegistrar struct{ calls []string }
+
+func (r *recRegistrar) Add(_ context.Context, name, bin string) error {
+	r.calls = append(r.calls, "add "+name+" "+bin)
+	return nil
+}
+func (r *recRegistrar) Remove(_ context.Context, name string) error {
+	r.calls = append(r.calls, "remove "+name)
+	return nil
 }
 
 func newHarness(t *testing.T) *harness {
-	return &harness{t: t, env: map[string]string{
+	return &harness{t: t, reg: &recRegistrar{}, bin: t.TempDir(), env: map[string]string{
 		"POSTA_DATA_DIR": t.TempDir(),
 		"POSTA_PROJECT":  "posta",
 	}}
@@ -31,8 +45,10 @@ func (h *harness) run(stdin string, args ...string) (string, string, int) {
 	var out, errOut bytes.Buffer
 	code := cli.Run(context.Background(), args, cli.IO{
 		In: strings.NewReader(stdin), Out: &out, Err: &errOut,
-		Getenv: func(k string) string { return h.env[k] },
-		Getwd:  func() (string, error) { return h.t.TempDir(), nil },
+		Getenv:     func(k string) string { return h.env[k] },
+		Getwd:      func() (string, error) { return h.t.TempDir(), nil },
+		Executable: func() (string, error) { return filepath.Join(h.bin, "posta"), nil },
+		Registrar:  h.reg,
 	})
 	return out.String(), errOut.String(), code
 }
@@ -159,5 +175,37 @@ func TestProjectName(t *testing.T) {
 		if got := cli.ProjectName(in); got != want {
 			t.Errorf("ProjectName(%q) = %q, se esperaba %q", in, got, want)
 		}
+	}
+}
+
+func TestInstallAndHooksFromCLI(t *testing.T) {
+	h := newHarness(t)
+	cfg := t.TempDir()
+	out, stderr, code := h.run("", "install", "claudecode", "--config-dir", cfg)
+	if code != 0 || !strings.Contains(out, "hooks de sesión") || len(h.reg.calls) != 2 {
+		t.Fatalf("install: %d %q %q %v", code, out, stderr, h.reg.calls)
+	}
+	settings, _ := os.ReadFile(filepath.Join(cfg, "settings.json"))
+	if !strings.Contains(string(settings), "hook claudecode session-start") {
+		t.Fatalf("settings.json sin el hook:\n%s", settings)
+	}
+
+	// SessionStart: devuelve contexto aunque el proyecto esté vacío.
+	payload := `{"session_id":"s-123","cwd":"/tmp","hook_event_name":"SessionStart","source":"startup"}`
+	out, stderr, code = h.run(payload, "hook", "claudecode", "session-start")
+	if code != 0 || !strings.Contains(out, "«posta»") || stderr != "" {
+		t.Fatalf("hook session-start: %d %q %q", code, out, stderr)
+	}
+	_, _, code = h.run(`{"session_id":"s-123"}`, "hook", "claudecode", "session-end")
+	if code != 0 {
+		t.Fatalf("hook session-end: %d", code)
+	}
+	// Un hook con entrada inválida no rompe la sesión del agente: código 0 y aviso en stderr.
+	_, stderr, code = h.run("basura", "hook", "claudecode", "session-start")
+	if code != 0 || !strings.Contains(stderr, "invalid_input") {
+		t.Fatalf("hook inválido: %d %q", code, stderr)
+	}
+	if _, _, code := h.run("", "install", "codex"); code != errs.ExitUsage {
+		t.Fatalf("agente desconocido: código %d", code)
 	}
 }

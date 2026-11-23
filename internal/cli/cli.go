@@ -15,12 +15,17 @@ import (
 	"strconv"
 	"strings"
 
+	"time"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/AlejandroMoralBermejo/posta/adapters/claudecode"
 
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/events"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/memory"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/agent"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/storage"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/sqlitestore"
 	"github.com/AlejandroMoralBermejo/posta/internal/mcpserver"
@@ -33,11 +38,24 @@ type IO struct {
 	Err    io.Writer
 	Getenv func(string) string
 	Getwd  func() (string, error)
+	// Executable devuelve la ruta absoluta de este ejecutable.
+	Executable func() (string, error)
+	// Registrar registra el servidor MCP en Claude Code (nil: el comando claude).
+	Registrar claudecode.Registrar
 }
 
 // System devuelve el entorno real del proceso.
 func System() IO {
-	return IO{In: os.Stdin, Out: os.Stdout, Err: os.Stderr, Getenv: os.Getenv, Getwd: os.Getwd}
+	return IO{In: os.Stdin, Out: os.Stdout, Err: os.Stderr, Getenv: os.Getenv, Getwd: os.Getwd,
+		Executable: func() (string, error) {
+			p, err := os.Executable()
+			if err != nil {
+				return "", err
+			}
+			return filepath.EvalSymlinks(p)
+		},
+		Registrar: claudecode.CLIRegistrar{},
+	}
 }
 
 const usage = `posta — Sistema Distribuido de Custodia, Transmisión y Coordinación
@@ -57,6 +75,9 @@ Comandos:
   session start   [--id] [--agent]
   session end     ID [--summary]
   session summary --content C|- [--session]
+  install   claudecode [--dry-run] [--no-mcp] [--config-dir DIR]
+  uninstall claudecode [--dry-run] [--no-mcp] [--config-dir DIR]
+  hook claudecode session-start|session-end   (lo invoca Claude Code)
 
 Opciones comunes: --json (salida JSON). "-" en --content lee de la entrada estándar.
 Entorno: POSTA_DATA_DIR, POSTA_PROJECT.
@@ -127,6 +148,11 @@ func run(ctx context.Context, args []string, sys IO) error {
 		return e.mem(ctx, rest[1:])
 	case "session":
 		return e.session(ctx, rest[1:])
+	case "install", "uninstall":
+		return e.install(ctx, rest[0], rest[1:])
+	case "hook":
+		e.hook(ctx, rest[1:])
+		return nil
 	}
 	return usageError{fmt.Sprintf("comando desconocido %q", rest[0])}
 }
@@ -515,4 +541,85 @@ func (e *env) session(ctx context.Context, args []string) error {
 		return e.emit(*f.json, out, func(w io.Writer) { fmt.Fprintf(w, "resumen guardado #%d\n", out.ID) })
 	}
 	return usageError{fmt.Sprintf("subcomando desconocido \"session %s\"", args[0])}
+}
+
+// ---- agentes -------------------------------------------------------------------
+
+func (e *env) installer() claudecode.Installer {
+	return claudecode.Installer{Registrar: e.sys.Registrar, Getenv: e.sys.Getenv, Now: time.Now}
+}
+
+func (e *env) install(ctx context.Context, verb string, args []string) error {
+	if len(args) == 0 || args[0] != "claudecode" {
+		return usageError{verb + " necesita el agente: claudecode"}
+	}
+	f := newFlags(verb)
+	dry := f.Bool("dry-run", false, "")
+	noMCP := f.Bool("no-mcp", false, "")
+	configDir := f.String("config-dir", "", "")
+	if _, err := f.parse(args[1:]); err != nil {
+		return err
+	}
+	opts := agent.InstallOptions{ConfigDir: *configDir, DryRun: *dry, SkipMCP: *noMCP}
+	var rep agent.Report
+	var err error
+	if verb == "install" {
+		if opts.Binary, err = e.sys.Executable(); err != nil {
+			return errs.Wrap(errs.Internal, err, "ruta del ejecutable")
+		}
+		rep, err = e.installer().Install(ctx, opts)
+	} else {
+		rep, err = e.installer().Uninstall(ctx, opts)
+	}
+	for _, c := range rep.Changes {
+		prefix := "✓"
+		if opts.DryRun {
+			prefix = "(simulación)"
+		}
+		fmt.Fprintln(e.sys.Out, prefix, c)
+	}
+	for _, n := range rep.Notes {
+		fmt.Fprintln(e.sys.Out, "·", n)
+	}
+	return err
+}
+
+// hook atiende un hook de Claude Code. Nunca falla hacia Claude Code: un
+// error se escribe en stderr y la sesión del agente continúa.
+func (e *env) hook(ctx context.Context, args []string) {
+	if err := e.runHook(ctx, args); err != nil {
+		fmt.Fprintf(e.sys.Err, "posta hook: %v\n", err)
+	}
+}
+
+func (e *env) runHook(ctx context.Context, args []string) error {
+	if len(args) != 2 || args[0] != "claudecode" {
+		return usageError{"uso: posta hook claudecode session-start|session-end"}
+	}
+	in, err := claudecode.ParseHookInput(e.sys.In)
+	if err != nil {
+		return err
+	}
+	project := e.project
+	if project == "" {
+		dir := in.Cwd
+		if dir == "" {
+			if dir, err = e.sys.Getwd(); err != nil {
+				return err
+			}
+		}
+		project = DetectProject(dir, e.sys.Getenv)
+	}
+	svc, closeFn, err := e.open()
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	switch args[1] {
+	case "session-start":
+		return claudecode.SessionStart(ctx, svc, in, ProjectName(project), e.sys.Out)
+	case "session-end":
+		return claudecode.SessionEnd(ctx, svc, in)
+	}
+	return usageError{"evento de hook desconocido: " + args[1]}
 }
