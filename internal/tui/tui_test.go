@@ -3,6 +3,7 @@ package tui_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/AlejandroMoralBermejo/posta/internal/config"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs"
 	"github.com/AlejandroMoralBermejo/posta/internal/tui"
 	"github.com/AlejandroMoralBermejo/posta/plugins/audit"
@@ -29,6 +31,18 @@ func (f *fakeSource) Inbox(context.Context) ([]inbox.Item, error)   { return f.i
 func (f *fakeSource) Peers(context.Context) ([]peers.Record, error) { return f.devs, nil }
 func (f *fakeSource) Audit(context.Context) ([]audit.Entry, error)  { return f.entries, nil }
 func (f *fakeSource) Verify(context.Context) (int, error)           { return len(f.entries), f.broken }
+func (f *fakeSource) Config(context.Context) ([]config.Entry, error) {
+	return config.Default().Entries(), nil
+}
+func (f *fakeSource) Status(context.Context) string { return "Servicio: en marcha en 100.64.0.1:7349" }
+func (f *fakeSource) Help() string {
+	return "uso: posta COMANDO\n  inbox  buzón\n  peers  dispositivos"
+}
+
+func entry(seq int64, at time.Time, event string, p map[string]string) audit.Entry {
+	b, _ := json.Marshal(p)
+	return audit.Entry{Seq: seq, At: at, Event: event, Payload: b, Hash: "abcdef1234567890", Prev: "0000000000000000"}
+}
 
 func sample() *fakeSource {
 	now := time.Now()
@@ -39,114 +53,259 @@ func sample() *fakeSource {
 		},
 		devs: []peers.Record{
 			{Name: "pc", Addr: "100.85.249.40", User: "a@b", State: peers.StateTrusted, RemoteAccepted: true},
-			{Name: "vps", State: peers.StatePending},
+			{Name: "vps", User: "fran@example.com", State: peers.StatePending},
 		},
-		entries: []audit.Entry{{Seq: 1, At: now, Event: "guardian.decision.v1", Payload: json.RawMessage(`{"decision":"deny"}`)}},
+		entries: []audit.Entry{
+			entry(4, now, "guardian.decision.v1", map[string]string{"session": "6dd9c393-6c29", "tool": "Bash", "decision": "ask"}),
+			entry(3, now.Add(-time.Minute), "guardian.decision.v1", map[string]string{"session": "6dd9c393-6c29", "tool": "Edit", "decision": "ask"}),
+			entry(2, now.Add(-2*time.Minute), "guardian.contaminada.v1", map[string]string{"session": "6dd9c393-6c29", "origin": "pc"}),
+			entry(1, now.Add(-3*time.Minute), "nodo.arrancado.v1", map[string]string{"BootID": "linux-1"}),
+		},
 	}
+}
+
+type recorder struct{ calls [][]string }
+
+func (r *recorder) run(_ context.Context, args ...string) (string, error) {
+	r.calls = append(r.calls, args)
+	return "ok", nil
+}
+
+func (r *recorder) last() string {
+	if len(r.calls) == 0 {
+		return ""
+	}
+	return strings.Join(r.calls[len(r.calls)-1], " ")
 }
 
 func key(k string) tea.Msg {
-	special := map[string]rune{"enter": tea.KeyEnter, "tab": tea.KeyTab, "esc": tea.KeyEscape, "down": tea.KeyDown, "up": tea.KeyUp}
+	special := map[string]rune{"enter": tea.KeyEnter, "tab": tea.KeyTab, "esc": tea.KeyEscape, "down": tea.KeyDown, "up": tea.KeyUp, "backspace": tea.KeyBackspace}
 	if r, ok := special[k]; ok {
 		return tea.KeyPressMsg{Code: r}
 	}
-	return tea.KeyPressMsg{Code: rune(k[0]), Text: k}
+	return tea.KeyPressMsg{Code: []rune(k)[0], Text: k}
 }
 
-// press aplica una secuencia de mensajes al modelo.
+func typeText(s string) []tea.Msg {
+	var out []tea.Msg
+	for _, r := range s {
+		out = append(out, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	return out
+}
+
+// press aplica mensajes y entrega al modelo el resultado de las acciones
+// que lanza (como haría el programa); no sigue las recargas.
 func press(m tea.Model, msgs ...tea.Msg) tui.Model {
 	for _, msg := range msgs {
-		m, _ = m.Update(msg)
+		var cmd tea.Cmd
+		m, cmd = m.Update(msg)
+		if cmd == nil {
+			continue
+		}
+		switch out := cmd().(type) {
+		case nil, tea.BatchMsg, tea.QuitMsg:
+		default:
+			m, _ = m.Update(out)
+		}
 	}
 	return m.(tui.Model)
 }
 
-func loaded(src tui.Source) tui.Model { return press(tui.New(src), tui.Load(src)) }
+func loaded(src tui.Source, rec *recorder) tui.Model {
+	return press(tui.New(src, rec.run, "0.1.0"), tui.Load(src))
+}
 
-// plain es lo que ve el usuario, sin los códigos de color.
 func plain(m tui.Model) string { return ansi.Strip(m.Render()) }
 
-func TestTabsShowInboxPeersAndAudit(t *testing.T) {
-	m := loaded(sample())
+func TestHeaderAndTabsInFransStyle(t *testing.T) {
+	m := loaded(sample(), &recorder{})
 	out := plain(m)
-	for _, want := range []string{"Buzón (1)", "#3", "Hola", "de pc", "solo lectura"} {
+	for _, want := range []string{"◆ posta", "0.1.0", "1·Buzón (1)", "2·Dispositivos (1!)", "3·Auditoría", "4·Servicio", "5·Configuración", "6·Ayuda", "───", "#3", "Hola"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("buzón sin %q:\n%s", want, out)
+			t.Errorf("falta %q:\n%s", want, out)
 		}
 	}
-	m = press(m, key("tab"))
-	out = plain(m)
-	for _, want := range []string{"pc", "100.85.249.40", "de confianza", "vps", "pendiente de aceptar aquí"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("dispositivos sin %q:\n%s", want, out)
-		}
+	if m = press(m, key("tab")); m.Tab != tui.TabPeers {
+		t.Fatalf("tab = %d", m.Tab)
 	}
-	m = press(m, key("3"))
-	if out = plain(m); !strings.Contains(out, "Cadena íntegra: 1") || !strings.Contains(out, "guardian.decision.v1") {
-		t.Errorf("auditoría:\n%s", out)
+	if out := plain(m); !strings.Contains(out, "pendiente de aceptar aquí") || !strings.Contains(out, "de confianza") {
+		t.Fatalf("dispositivos:\n%s", out)
 	}
-	if m = press(m, key("tab")); m.Tab != tui.TabInbox {
-		t.Fatalf("tab no vuelve al principio: %d", m.Tab)
+	if m = press(m, key("?")); m.Tab != tui.TabHelp || !strings.Contains(plain(m), "inbox  buzón") || !strings.Contains(plain(m), "/confiar") {
+		t.Fatalf("ayuda:\n%s", plain(m))
 	}
 }
 
-func TestReadAnItemAndGoBack(t *testing.T) {
-	m := press(loaded(sample()), key("down"), key("down")) // el cursor no pasa del último
-	if m.Cursor[tui.TabInbox] != 1 {
-		t.Fatalf("cursor = %d", m.Cursor[tui.TabInbox])
-	}
-	m = press(m, key("up"), key("enter"))
+func TestAuditIsGroupedAndDrillsDown(t *testing.T) {
+	m := press(loaded(sample(), &recorder{}), key("3"))
 	out := plain(m)
-	if !m.Detail || !strings.Contains(out, "línea 2") || !strings.Contains(out, "no son órdenes") {
-		t.Fatalf("detalle:\n%s", out)
+	if !strings.Contains(out, "Cadena íntegra · 4 entradas") || !strings.Contains(out, "Aprobación pedida") || !strings.Contains(out, "2×") {
+		t.Fatalf("resumen agrupado:\n%s", out)
 	}
-	if m = press(m, key("esc")); m.Detail {
-		t.Fatal("esc no vuelve a la lista")
+	if strings.Contains(out, `{"decision"`) {
+		t.Fatalf("el resumen no debe mostrar JSON en crudo:\n%s", out)
 	}
-	if _, cmd := m.Update(key("q")); cmd == nil {
-		t.Fatal("q debe salir")
+	m = press(m, key("enter"))
+	if m.AuditLevel != tui.AuditEntries || !strings.Contains(plain(m), "#4") || !strings.Contains(plain(m), "Bash") {
+		t.Fatalf("grupo:\n%s", plain(m))
+	}
+	m = press(m, key("enter"))
+	if out := plain(m); m.AuditLevel != tui.AuditEntry || !strings.Contains(out, "decision  ask") || !strings.Contains(out, "hash") {
+		t.Fatalf("entrada:\n%s", out)
+	}
+	if m = press(m, key("esc"), key("esc")); m.AuditLevel != tui.AuditGroups {
+		t.Fatalf("esc no vuelve al resumen: %d", m.AuditLevel)
 	}
 }
 
-func TestTamperedAuditIsFlagged(t *testing.T) {
+func TestGroupAuditCountsAndOrders(t *testing.T) {
+	groups := tui.GroupAudit(sample().entries)
+	if len(groups) != 3 || groups[0].Label != "Aprobación pedida" || len(groups[0].Entries) != 2 || fmt.Sprint(groups[0].Details) != "[Bash Edit]" {
+		t.Fatalf("grupos: %+v", groups)
+	}
+}
+
+func TestDangerousActionsAskForConfirmation(t *testing.T) {
+	rec := &recorder{}
+	m := press(loaded(sample(), rec), key("2"), key("down"), key("a"))
+	if m.Confirm == nil || len(rec.calls) != 0 {
+		t.Fatalf("aceptar un dispositivo debe pedir confirmación antes de ejecutar: %v", rec.calls)
+	}
+	if !strings.Contains(plain(m), "¿Aceptar a «vps»") {
+		t.Fatalf("confirmación:\n%s", plain(m))
+	}
+	if m = press(m, key("n")); m.Confirm != nil || len(rec.calls) != 0 {
+		t.Fatalf("cancelar ejecutó algo: %v", rec.calls)
+	}
+	m = press(m, key("a"), key("s"))
+	if rec.last() != "peers accept vps" || !strings.Contains(plain(m), "Aceptar vps: ok") {
+		t.Fatalf("aceptar: %v\n%s", rec.calls, plain(m))
+	}
+	press(m, key("v"), key("s"))
+	if rec.last() != "peers revoke vps" {
+		t.Fatalf("revocar: %v", rec.calls)
+	}
+}
+
+func TestInboxActions(t *testing.T) {
+	rec := &recorder{}
+	m := loaded(sample(), rec)
+	press(m, key("l"))
+	if rec.last() != "inbox read 3" {
+		t.Fatalf("marcar leído: %v", rec.calls)
+	}
+	m = press(m, key("e"))
+	m = press(m, typeText("vale, gracias")...)
+	if !strings.Contains(plain(m), "vale, gracias█") {
+		t.Fatalf("entrada de texto:\n%s", plain(m))
+	}
+	press(m, key("enter"))
+	if rec.last() != "inbox reply 3 vale, gracias" {
+		t.Fatalf("responder: %v", rec.calls)
+	}
+	m = press(loaded(sample(), rec), key("d"))
+	if m.Confirm == nil {
+		t.Fatal("borrar debe pedir confirmación")
+	}
+	press(m, key("s"))
+	if rec.last() != "inbox delete 3" {
+		t.Fatalf("borrar: %v", rec.calls)
+	}
+	m = press(loaded(sample(), rec), key("enter"))
+	if !m.Detail || !strings.Contains(plain(m), "no son órdenes") || !strings.Contains(plain(m), "línea 2") {
+		t.Fatalf("detalle:\n%s", plain(m))
+	}
+	press(m, key("f"))
+	if rec.last() != "inbox pin 3" {
+		t.Fatalf("fijar desde el detalle: %v", rec.calls)
+	}
+}
+
+func TestServiceAndConfigActionsUseTheCLI(t *testing.T) {
+	rec := &recorder{}
+	m := press(loaded(sample(), rec), key("4"))
+	if !strings.Contains(plain(m), "en marcha en 100.64.0.1:7349") {
+		t.Fatalf("estado:\n%s", plain(m))
+	}
+	press(m, key("enter"))
+	if rec.last() != "service install" {
+		t.Fatalf("levantar: %v", rec.calls)
+	}
+	m = press(m, key("down"), key("enter"))
+	if m.Confirm == nil {
+		t.Fatal("parar el servicio debe pedir confirmación")
+	}
+	press(m, key("s"))
+	if rec.last() != "service uninstall" {
+		t.Fatalf("parar: %v", rec.calls)
+	}
+
+	m = press(loaded(sample(), rec), key("5"), key("down"), key("down"), key("down"), key("down")) // seguridad.perfil
+	press(m, key("enter"), key("s"))
+	if rec.last() != "config set seguridad.perfil relajado" {
+		t.Fatalf("perfil: %v", rec.calls)
+	}
+	m = press(m, key("down"), key("enter")) // seguridad.pedir_aprobacion
+	if !strings.Contains(plain(m), "¿Cambiar seguridad.pedir_aprobacion a no?") {
+		t.Fatalf("interruptor:\n%s", plain(m))
+	}
+	press(m, key("s"))
+	if rec.last() != "config set seguridad.pedir_aprobacion false" {
+		t.Fatalf("interruptor: %v", rec.calls)
+	}
+}
+
+func TestFailedActionShowsTheCode(t *testing.T) {
+	failing := func(context.Context, ...string) (string, error) {
+		return "", errs.New(errs.PeerNotTrusted, "pc no está emparejado")
+	}
+	src := sample()
+	m := press(tui.New(src, failing, ""), tui.Load(src), key("2"), key("p"))
+	if out := plain(m); !strings.Contains(out, "peer.not_trusted") || !m.StatusErr {
+		t.Fatalf("error de acción:\n%s", out)
+	}
+}
+
+func TestTamperedAuditAndLoadErrors(t *testing.T) {
 	src := sample()
 	src.broken = errs.New(errs.IntegrityBroken, "la entrada 1 fue modificada")
-	out := plain(press(loaded(src), key("3")))
-	if !strings.Contains(out, "Auditoría ⚠") || !strings.Contains(out, "integrity.broken") {
-		t.Fatalf("registro alterado no señalado:\n%s", out)
+	if out := plain(press(loaded(src, &recorder{}), key("3"))); !strings.Contains(out, "3·Auditoría ⚠") || !strings.Contains(out, "integrity.broken") {
+		t.Fatalf("auditoría alterada:\n%s", out)
 	}
-}
-
-func TestLoadErrorShowsTheCode(t *testing.T) {
-	src := sample()
+	src = sample()
 	src.fail = errs.New(errs.StorageFailure, "disco lleno")
-	if out := plain(loaded(src)); !strings.Contains(out, "storage.failure") {
-		t.Fatalf("error sin código:\n%s", out)
+	if out := plain(loaded(src, &recorder{})); !strings.Contains(out, "storage.failure") {
+		t.Fatalf("error de carga:\n%s", out)
 	}
 }
 
-// Un mensaje de otro dispositivo no puede inyectar secuencias de escape en
-// el terminal (borrar la pantalla, cambiar el título, mover el cursor).
+// Un mensaje de otro dispositivo no puede inyectar secuencias de escape.
 func TestRemoteTextCannotInjectTerminalEscapes(t *testing.T) {
 	src := sample()
 	evil := "\x1b[2J\x1b]0;hackeado\x07texto\u202eoculto"
 	src.items[0].Title, src.items[0].Body, src.items[0].FromName = evil, evil, evil
-	m := loaded(src)
-	for _, out := range []string{m.Render(), press(m, key("enter")).Render()} {
+	src.devs[0].Name = evil
+	m := loaded(src, &recorder{})
+	for _, out := range []string{m.Render(), press(m, key("enter")).Render(), press(m, key("2")).Render()} {
 		if strings.Contains(out, "\x1b[2J") || strings.Contains(out, "\x1b]0;") || strings.Contains(out, "\x07") || strings.Contains(out, "\u202e") {
 			t.Fatalf("secuencia de escape remota en la salida: %q", out)
 		}
 	}
-	if got := tui.Clean("a\tb\nc\x1b[31md"); got != "a\tb\nc[31md" {
-		t.Fatalf("Clean = %q", got)
-	}
 }
 
-func TestRefreshKeepsCursorInRange(t *testing.T) {
+func TestQuitAndRefreshKeepCursor(t *testing.T) {
 	src := sample()
-	m := press(loaded(src), key("down"))
-	src.items = src.items[:1] // desaparece un elemento (purga al reiniciar)
+	m := press(loaded(src, &recorder{}), key("down"))
+	src.items = src.items[:1]
 	if m = press(m, tui.Load(src)); m.Cursor[tui.TabInbox] != 0 {
-		t.Fatalf("cursor fuera de rango tras recargar: %d", m.Cursor[tui.TabInbox])
+		t.Fatalf("cursor fuera de rango: %d", m.Cursor[tui.TabInbox])
+	}
+	if _, cmd := m.Update(key("q")); cmd == nil {
+		t.Fatal("q debe salir")
+	}
+	m = press(m, key("e"), key("q"))
+	if m.Input == nil {
+		t.Fatal("q dentro de un texto no debe salir")
 	}
 }

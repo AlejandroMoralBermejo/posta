@@ -22,6 +22,7 @@ type Store interface {
 	MarkRead(ctx context.Context, id int64, at time.Time) error
 	SetPinned(ctx context.Context, id, memoryID int64) error
 	Purge(ctx context.Context, currentBoot string) (int, error)
+	Delete(ctx context.Context, id int64) error
 	Close() error
 }
 
@@ -164,6 +165,10 @@ func (s *SQLiteStore) Purge(ctx context.Context, currentBoot string) (int, error
 	return int(n), nil
 }
 
+func (s *SQLiteStore) Delete(ctx context.Context, id int64) error {
+	return s.exec(ctx, id, "DELETE FROM items WHERE id = ?", id)
+}
+
 func (s *SQLiteStore) Close() error { return s.db.Close() }
 
 // ---- memoria (tests) -------------------------------------------------------------
@@ -257,6 +262,16 @@ func (s *MemoryStore) Purge(_ context.Context, currentBoot string) (int, error) 
 		}
 	}
 	return n, nil
+}
+
+func (s *MemoryStore) Delete(_ context.Context, id int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.m[id]; !ok {
+		return errs.Newf(errs.StorageNotFound, "elemento #%d", id)
+	}
+	delete(s.m, id)
+	return nil
 }
 
 func (s *MemoryStore) Close() error { return nil }
