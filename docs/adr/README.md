@@ -1,0 +1,40 @@
+# Registros de decisiones de arquitectura (ADR)
+
+Cada decisión de diseño relevante tiene un ADR. Un ADR **nunca se borra**: si la decisión cambia, se crea uno nuevo con `supersedes: NNNN` y el anterior pasa a `status: superseded`.
+
+## Índice
+
+| ADR | Decisión | Estado |
+|---|---|---|
+| [0001](0001-usuarios-y-equipo.md) | Primero un solo usuario, modelo preparado para equipo | accepted |
+| [0002](0002-sin-replicacion-paso-de-mensajes.md) | Sin replicación: contextos explícitos y paso de mensajes | accepted |
+| [0003](0003-paquete-de-traspaso.md) | La unidad de contexto es el paquete de traspaso | accepted |
+| [0004](0004-vida-de-lo-recibido.md) | Lo recibido es volátil por arranque, con opción de fijar | accepted |
+| [0005](0005-buzon-y-escucha.md) | Buzón pasivo con escucha activada por el humano | accepted |
+| [0006](0006-agentes-y-adaptadores.md) | Claude Code primero, núcleo independiente del agente | accepted |
+| [0007](0007-memoria-propia.md) | Memoria propia y ligera, inspirada en Engram (no fork) | accepted |
+| [0008](0008-transporte-tailscale.md) | Transporte P2P sobre el Tailscale del sistema | accepted |
+| [0009](0009-servicio-residente.md) | Un servicio residente por dispositivo | accepted |
+| [0010](0010-seguridad-cuatro-capas.md) | Seguridad en cuatro capas frente a inyección de instrucciones | accepted |
+| [0011](0011-microkernel.md) | Arquitectura de microkernel | accepted |
+| [0012](0012-plugins-compilados.md) | Plugins compilados en el ejecutable | accepted |
+
+## Plantilla
+
+```markdown
+---
+status: proposed | accepted | superseded
+date: AAAA-MM-DD
+supersedes: null | NNNN
+---
+
+# ADR NNNN — Título
+
+## Contexto
+## Decisión
+## Consecuencias
+## Alternativas descartadas
+## Referencias
+```
+
+Nombre de archivo: `NNNN-titulo-en-minusculas.md` (solo ASCII). La validación automática de `status` y `supersedes` se añade en CI (#4).
