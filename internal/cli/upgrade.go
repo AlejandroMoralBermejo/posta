@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"time"
 
 	"github.com/AlejandroMoralBermejo/posta/internal/auth"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel"
@@ -214,8 +215,11 @@ func replaceExecutable(exe, newPath string) error {
 		return errs.Wrap(errs.Internal, err, "escribir el binario nuevo")
 	}
 	if runtime.GOOS == "windows" {
-		old := exe + ".old"
-		_ = os.Remove(old)
+		// El ejecutable en uso (servicio, MCP, hooks, panel) no se puede
+		// sobrescribir ni borrar, pero sí renombrar. Nombre único: un .old
+		// anterior puede seguir en uso y no dejaría reutilizar el nombre.
+		cleanupOldExecutables(exe)
+		old := fmt.Sprintf("%s.old-%d", exe, time.Now().UnixNano())
 		if err := os.Rename(exe, old); err != nil && !os.IsNotExist(err) {
 			return errs.Wrap(errs.Internal, err, "apartar el binario en uso")
 		}
@@ -224,6 +228,16 @@ func replaceExecutable(exe, newPath string) error {
 		return errs.Wrap(errs.Internal, err, "sustituir el binario")
 	}
 	return nil
+}
+
+// cleanupOldExecutables borra los binarios apartados por actualizaciones
+// anteriores (exe.old, exe.old-*). Los que siguen en uso no se pueden borrar
+// en Windows: se reintentará la próxima vez.
+func cleanupOldExecutables(exe string) {
+	matches, _ := filepath.Glob(exe + ".old*")
+	for _, m := range matches {
+		_ = os.Remove(m)
+	}
 }
 
 // installedAgents son los agentes que ya tienen Posta.

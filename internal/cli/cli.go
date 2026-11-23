@@ -1330,11 +1330,12 @@ func (e *env) audit(ctx context.Context, args []string) error {
 
 // cliTrustCommands son los comandos de esta CLI que conceden confianza o bajan
 // la seguridad: aceptar dispositivos, la lista dorada y cambiar la
-// configuración. Solo el humano puede ejecutarlos (en su terminal o en el
-// panel); si los lanza un agente, el guardián los bloquea siempre. Leer
-// (posta peers, posta config, config get) o QUITAR confianza (ungold,
-// revoke) sí se permite.
-var cliTrustCommands = regexp.MustCompile(`\bpeers\s+["']?(gold|accept|block|unblock)\b|\bconfig\s+["']?set\b|\bauth\s+["']?set\b`)
+// configuración de seguridad o del servicio (apagarlo aislaría el equipo).
+// Solo el humano puede ejecutarlos (en su terminal o en el panel); si los
+// lanza un agente, el guardián los bloquea siempre. Leer (posta peers, posta
+// config, config get), QUITAR confianza (ungold, revoke) o los ajustes sin
+// efecto en la seguridad (identidad.alias, buzon.*) sí se permiten.
+var cliTrustCommands = regexp.MustCompile(`\bpeers\s+["']?(gold|accept|block|unblock)\b|\bconfig\s+["']?set\s+["']?(seguridad|servicio)\.|\bauth\s+["']?set\b`)
 
 // withCLITrust añade a la política de un agente los comandos de la CLI que
 // conceden confianza.
@@ -2160,6 +2161,11 @@ func (e *env) runDaemon(ctx context.Context, tr transport.Transport, log io.Writ
 	defer closeInbox()
 	bus, closeBus := e.securityBus(log)
 	defer closeBus()
+	if e.sys.Executable != nil {
+		if exe, err := e.sys.Executable(); err == nil {
+			cleanupOldExecutables(exe) // restos de actualizaciones anteriores
+		}
+	}
 	return daemon.Run(ctx, daemon.Config{Store: store, Bus: bus, Net: tr, Peers: peerSvc, Inbox: box, KeepReceived: !e.settings().Inbox.PurgeOnBoot,
 		Handoff: handoff.NewResponder(store), BootID: boot, Version: kernel.Version, Log: log})
 }
