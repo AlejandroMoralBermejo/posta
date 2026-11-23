@@ -50,9 +50,12 @@ type Config struct {
 	Inbox   *inbox.Service     // opcional
 	Handoff *handoff.Responder // opcional
 	BootID  string
-	Version string
-	Log     io.Writer
-	Now     func() time.Time
+	// KeepReceived: no purgar lo recibido al reiniciar
+	// (configuración buzon.purgar_al_reiniciar = false).
+	KeepReceived bool
+	Version      string
+	Log          io.Writer
+	Now          func() time.Time
 }
 
 func (c Config) logf(format string, args ...any) {
@@ -69,11 +72,14 @@ func Run(ctx context.Context, c Config) error {
 	if c.BootID == "" {
 		return errs.New(errs.Invalid, "falta el id de arranque")
 	}
-	purged, err := c.Store.PurgeVolatile(ctx, c.BootID)
-	if err != nil {
-		return err
+	var purged int
+	var err error
+	if !c.KeepReceived {
+		if purged, err = c.Store.PurgeVolatile(ctx, c.BootID); err != nil {
+			return err
+		}
 	}
-	if c.Inbox != nil {
+	if c.Inbox != nil && !c.KeepReceived {
 		n, err := c.Inbox.Purge(ctx, c.BootID)
 		if err != nil {
 			return err
