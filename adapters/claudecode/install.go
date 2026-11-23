@@ -28,9 +28,14 @@ var hookEvents = []struct{ event, sub string }{
 	{"SessionStart", "session-start"},
 	{"SessionEnd", "session-end"},
 	{"PreToolUse", "pre-tool-use"},   // guardián: decide antes de cada herramienta
-	{"PostToolUse", "post-tool-use"}, // guardián: detecta contenido externo
+	{"PostToolUse", "post-tool-use"}, // guardián: detecta contenido externo; avisos del buzón
 	{"UserPromptSubmit", "user-prompt"},
+	{"Stop", "stop"}, // vigila el buzón con la sesión en espera y la despierta si llega algo
 }
+
+// StopWatchSeconds es cuánto vigila el buzón el hook Stop (Claude Code lo
+// corta al agotar su timeout; el siguiente turno lo vuelve a armar).
+const StopWatchSeconds = 3600
 
 // Registrar registra el servidor MCP en Claude Code.
 type Registrar interface {
@@ -269,8 +274,13 @@ func setHooks(settings map[string]any, binary string) {
 			"command": HookCommand(binary, he.sub),
 			"timeout": float64(10),
 		}
-		if he.event == "PreToolUse" {
+		switch he.event {
+		case "PreToolUse":
 			h["onFailure"] = "block" // fallo cerrado: si el guardián no responde, no se ejecuta
+		case "Stop":
+			// En segundo plano; al salir con código 2 despierta a Claude aunque
+			// la sesión esté inactiva (hooks.md, asyncRewake).
+			h["async"], h["asyncRewake"], h["timeout"] = true, true, float64(StopWatchSeconds+60)
 		}
 		hooks[he.event] = append(groups, map[string]any{"hooks": []any{h}})
 	}

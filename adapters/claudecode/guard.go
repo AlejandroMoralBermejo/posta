@@ -249,8 +249,14 @@ func WritePreToolUse(w io.Writer, v guard.Verdict) error {
 
 // WritePromptContext añade contexto a la conversación desde UserPromptSubmit.
 func WritePromptContext(w io.Writer, text string) error {
+	return WriteContext(w, "UserPromptSubmit", text)
+}
+
+// WriteContext añade contexto a la conversación desde un hook (event es el
+// nombre del evento de Claude Code: PostToolUse, UserPromptSubmit…).
+func WriteContext(w io.Writer, event, text string) error {
 	return json.NewEncoder(w).Encode(map[string]any{"hookSpecificOutput": map[string]any{
-		"hookEventName":     "UserPromptSubmit",
+		"hookEventName":     event,
 		"additionalContext": text,
 	}})
 }

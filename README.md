@@ -74,6 +74,8 @@ Lo responde el servicio del otro equipo, **sin despertar a ningún agente**, y s
 
 En Claude Code basta con pedirlo con palabras («pásale el contexto a pc», «pregúntale al portátil qué estaba haciendo»).
 
+No hace falta avisar al agente de que le llega algo: Posta se lo dice solo, incluso si estaba parado esperándote (solo le dice quién y qué número; el contenido lo lee él, y entonces actúa el guardián).
+
 ### El guardián
 
 Lo que llega de otro dispositivo es **información, no órdenes**. En cuanto tu agente lee algo recibido, Posta marca la sesión. A partir de ahí:
