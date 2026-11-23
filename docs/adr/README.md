@@ -21,6 +21,7 @@ Cada decisión de diseño relevante tiene un ADR. Un ADR **nunca se borra**: si 
 | [0013](0013-fronteras-con-tests-propios.md) | Fronteras de arquitectura impuestas con tests propios | accepted |
 | [0014](0014-nombre-posta.md) | Nombre del proyecto: Posta | accepted |
 | [0015](0015-mcp-sdk-y-herramientas.md) | SDK oficial de MCP y herramientas compatibles con Engram | accepted |
+| [0016](0016-protocolo-de-red.md) | Protocolo de red entre dispositivos | accepted |
 
 ## Plantilla
 

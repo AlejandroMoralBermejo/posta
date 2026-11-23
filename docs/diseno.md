@@ -229,7 +229,7 @@ Los eventos llevan versión en el nombre. Los consumidores deben tolerar recibir
 | Puerto | Implementación v1 | Futuro |
 |---|---|---|
 | `storage` | SQLite + FTS5 (modernc, sin CGO) | Engram (#31) |
-| `transport` | Tailscale del sistema + WhoIs | tsnet (#29) |
+| `transport` | Tailscale del sistema + WhoIs, HTTP en el puerto 7349 ([ADR 0016](adr/0016-protocolo-de-red.md)) | tsnet (#29) |
 | `agent` | Claude Code | Codex, OpenCode… (#27) |
 
 ---
@@ -443,7 +443,7 @@ docs/adr/                  → decisiones con su porqué
 | # | Pregunta | Dónde se resuelve |
 |---|---|---|
 | Q1 | ~~Nombre del proyecto~~ — resuelto: Posta | ADR 0014 |
-| Q2 | `WhoIs` de la LocalAPI de Tailscale en Windows y macOS | #12 |
+| Q2 | `WhoIs` de la LocalAPI de Tailscale: verificado en Linux; pendiente en Windows y macOS | #12 / prueba con `posta net ping` |
 | Q3 | Librería MCP de Go | #10 |
 | Q4 | Formato exacto del paquete de traspaso y de los mensajes en la red | #19, #21 |
 | Q5 | Qué cuenta como acción "de solo lectura" para el guardián | #15 |

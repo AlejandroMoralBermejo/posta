@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"tailscale.com/client/local"
 
 	"github.com/AlejandroMoralBermejo/posta/adapters/claudecode"
 
@@ -27,9 +28,11 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/memory"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/agent"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/storage"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/sqlitestore"
 	"github.com/AlejandroMoralBermejo/posta/internal/mcpserver"
 	"github.com/AlejandroMoralBermejo/posta/internal/migrate/engram"
+	"github.com/AlejandroMoralBermejo/posta/plugins/tailscale"
 )
 
 // IO es el entorno del proceso; en los tests se sustituye.
@@ -43,6 +46,8 @@ type IO struct {
 	Executable func() (string, error)
 	// Registrar registra el servidor MCP en Claude Code (nil: el comando claude).
 	Registrar claudecode.Registrar
+	// Network crea el transporte entre dispositivos (en los tests, uno simulado).
+	Network func(port int) transport.Transport
 }
 
 // System devuelve el entorno real del proceso.
@@ -56,6 +61,9 @@ func System() IO {
 			return filepath.EvalSymlinks(p)
 		},
 		Registrar: claudecode.CLIRegistrar{},
+		Network: func(port int) transport.Transport {
+			return tailscale.New(&local.Client{}, kernel.Version, tailscale.WithPort(port))
+		},
 	}
 }
 
@@ -81,6 +89,9 @@ Comandos:
   uninstall claudecode [--dry-run] [--no-mcp] [--config-dir DIR]
   hook claudecode session-start|session-end   (lo invoca Claude Code)
   import engram [--db RUTA] [--dry-run]       importa la memoria de Engram (no la modifica)
+  net status                      este dispositivo y los demás de la red (Tailscale)
+  net serve  [--port]             atiende pings de otros dispositivos (prueba de red)
+  net ping   DISPOSITIVO [--port] comprueba que otro dispositivo con Posta responde
 
 Opciones comunes: --json (salida JSON). "-" en --content lee de la entrada estándar.
 Entorno: POSTA_DATA_DIR, POSTA_PROJECT.
@@ -161,6 +172,8 @@ func run(ctx context.Context, args []string, sys IO) error {
 		return nil
 	case "import":
 		return e.importCmd(ctx, rest[1:])
+	case "net":
+		return e.net(ctx, rest[1:])
 	}
 	return usageError{fmt.Sprintf("comando desconocido %q", rest[0])}
 }
@@ -729,4 +742,99 @@ func (e *env) projectRename(ctx context.Context, args []string) error {
 	return e.emit(*f.json, map[string]any{"from": from, "to": to, "moved": n}, func(w io.Writer) {
 		fmt.Fprintf(w, "%d memorias de %q ahora están en %q\n", n, from, to)
 	})
+}
+
+// ---- red ---------------------------------------------------------------------------
+
+// PingKind es el tipo de petición de prueba de red.
+const PingKind = "net.ping.v1"
+
+// PingReply es la respuesta a un ping: quién responde y cómo ve al remitente.
+type PingReply struct {
+	Name   string `json:"name"`
+	User   string `json:"user"`
+	OS     string `json:"os"`
+	Posta  string `json:"posta"`
+	SeenAs string `json:"seen_as"`
+	SeenBy string `json:"seen_as_user"`
+}
+
+func (e *env) port(f flags) *int {
+	def := tailscale.DefaultPort
+	if p, err := strconv.Atoi(e.sys.Getenv("POSTA_PORT")); err == nil && p > 0 {
+		def = p
+	}
+	return f.Int("port", def, "")
+}
+
+func (e *env) net(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return usageError{"falta el subcomando de net (status, serve, ping)"}
+	}
+	f := newFlags("net " + args[0])
+	port := e.port(f)
+	pos, err := f.parse(args[1:])
+	if err != nil {
+		return err
+	}
+	tr := e.sys.Network(*port)
+	switch args[0] {
+	case "status":
+		self, err := tr.Self(ctx)
+		if err != nil {
+			return err
+		}
+		devs, err := tr.Devices(ctx)
+		if err != nil {
+			return err
+		}
+		return e.emit(*f.json, map[string]any{"self": self, "devices": devs}, func(w io.Writer) {
+			fmt.Fprintf(w, "Este dispositivo: %s (%s, %s)\n\nDispositivos de la red:\n", self.Name, self.User, self.Addr)
+			for _, d := range devs {
+				state := "desconectado"
+				if d.Online {
+					state = "en línea"
+				}
+				fmt.Fprintf(w, "  %-24s %-14s %-32s %s\n", d.Name, d.Addr, d.User, state)
+			}
+		})
+
+	case "serve":
+		self, err := tr.Self(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(e.sys.Out, "Posta escuchando en %s:%d como %s (%s). Ctrl+C para parar.\n", self.Addr, *port, self.Name, self.User)
+		return tr.Serve(ctx, func(_ context.Context, from transport.Peer, req transport.Request) (transport.Response, error) {
+			if req.Kind != PingKind {
+				return transport.Response{}, errs.New(errs.TransportUnknownKind, req.Kind)
+			}
+			fmt.Fprintf(e.sys.Out, "ping de %s (%s)\n", from.Name, from.User)
+			b, _ := json.Marshal(PingReply{Name: self.Name, User: self.User, OS: runtime.GOOS, Posta: kernel.Version, SeenAs: from.Name, SeenBy: from.User})
+			return transport.Response{Payload: b}, nil
+		})
+
+	case "ping":
+		if len(pos) != 1 {
+			return usageError{"net ping necesita el dispositivo"}
+		}
+		to, err := tr.Resolve(ctx, pos[0])
+		if err != nil {
+			return err
+		}
+		start := time.Now()
+		resp, err := tr.Send(ctx, to, transport.Request{Kind: PingKind, Payload: []byte("{}")})
+		if err != nil {
+			return err
+		}
+		var r PingReply
+		if err := json.Unmarshal(resp.Payload, &r); err != nil {
+			return errs.Wrap(errs.TransportRemoteError, err, "respuesta de ping")
+		}
+		ms := time.Since(start).Milliseconds()
+		return e.emit(*f.json, map[string]any{"reply": r, "ms": ms}, func(w io.Writer) {
+			fmt.Fprintf(w, "%s responde (%s, Posta %s, %s) en %d ms.\nTe ve como: %s (%s)\n", r.Name, r.User, r.Posta, r.OS, ms, r.SeenAs, r.SeenBy)
+		})
+	}
+	return usageError{fmt.Sprintf("subcomando desconocido \"net %s\"", args[0])}
 }

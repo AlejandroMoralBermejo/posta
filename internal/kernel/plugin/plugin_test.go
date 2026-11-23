@@ -12,6 +12,8 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/plugin"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/storage"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/storage/storagefake"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport/transportfake"
 )
 
 var ctx = context.Background()
@@ -177,4 +179,33 @@ func TestCapabilityCatalog(t *testing.T) {
 	if got := fmt.Sprint(plugin.Capabilities()); got != "[memory.read memory.write net.dial net.listen]" {
 		t.Fatalf("catálogo = %s", got)
 	}
+}
+
+func TestTransportIsSharedThroughTheKernel(t *testing.T) {
+	r, _ := newRegistry(t)
+	provider := &demo{m: manifest("posta.red", "net.listen")}
+	consumer := &demo{m: manifest("posta.usuario", "net.dial")}
+	noDial := &demo{m: manifest("posta.sinred")}
+	for _, p := range []*demo{provider, consumer, noDial} {
+		if err := r.Register(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = r.Start(ctx)
+
+	_, err := consumer.handle.Transport()
+	errstest.AssertCode(t, err, errs.PluginNoProvider)
+
+	tr := transportfake.NewNetwork().Join(transport.Peer{ID: "x", Name: "x"})
+	if err := provider.handle.ProvideTransport(tr); err != nil {
+		t.Fatal(err)
+	}
+	errstest.AssertCode(t, provider.handle.ProvideTransport(tr), errs.PluginDuplicateID)
+	got, err := consumer.handle.Transport()
+	if err != nil || got != tr {
+		t.Fatalf("Transport() = %v, %v", got, err)
+	}
+	_, err = noDial.handle.Transport()
+	errstest.AssertCode(t, err, errs.PluginCapabilityDenied)
+	errstest.AssertCode(t, consumer.handle.ProvideTransport(tr), errs.PluginCapabilityDenied)
 }

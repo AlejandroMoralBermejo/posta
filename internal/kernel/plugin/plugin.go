@@ -21,6 +21,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/events"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/storage"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport"
 )
 
 // Capability es un permiso que un plugin puede pedir. Catálogo cerrado.
@@ -86,6 +87,15 @@ type Registry struct {
 	mu      sync.Mutex
 	order   []string
 	entries map[string]*entry
+
+	// Servicios que un plugin proporciona a los demás a través del núcleo.
+	providers providers
+}
+
+type providers struct {
+	mu        sync.Mutex
+	transport transport.Transport
+	by        string
 }
 
 type entry struct {
@@ -167,7 +177,7 @@ func (r *Registry) Register(p Plugin) error {
 	if _, dup := r.entries[m.ID]; dup {
 		return errs.Newf(errs.PluginDuplicateID, "%s", m.ID)
 	}
-	h := &Handle{id: m.ID, granted: granted, subs: subs, bus: r.bus}
+	h := &Handle{id: m.ID, granted: granted, subs: subs, bus: r.bus, providers: &r.providers}
 	h.memory = &Memory{h: h, store: r.store}
 	r.entries[m.ID] = &entry{plugin: p, handle: h}
 	r.order = append(r.order, m.ID)
@@ -214,6 +224,37 @@ type Handle struct {
 	subs    map[events.Name]bool
 	bus     *events.Bus
 	memory  *Memory
+
+	providers *providers
+}
+
+// ProvideTransport ofrece un transporte al resto de plugins. Requiere
+// net.listen. Solo puede haber un proveedor.
+func (h *Handle) ProvideTransport(t transport.Transport) error {
+	if err := h.Require(NetListen); err != nil {
+		return err
+	}
+	h.providers.mu.Lock()
+	defer h.providers.mu.Unlock()
+	if h.providers.transport != nil {
+		return errs.Newf(errs.PluginDuplicateID, "%s ya proporciona el transporte", h.providers.by)
+	}
+	h.providers.transport, h.providers.by = t, h.id
+	return nil
+}
+
+// Transport devuelve el transporte proporcionado por otro plugin. Requiere
+// net.dial; si ningún plugin lo proporciona, plugin.no_provider.
+func (h *Handle) Transport() (transport.Transport, error) {
+	if err := h.Require(NetDial); err != nil {
+		return nil, err
+	}
+	h.providers.mu.Lock()
+	defer h.providers.mu.Unlock()
+	if h.providers.transport == nil {
+		return nil, errs.New(errs.PluginNoProvider, "ningún plugin proporciona transporte")
+	}
+	return h.providers.transport, nil
 }
 
 // ID devuelve el id del plugin.
