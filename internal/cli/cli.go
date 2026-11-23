@@ -73,6 +73,9 @@ type IO struct {
 	// Password pide la contraseña de Posta al humano, sin eco y SOLO desde
 	// una terminal real (nunca por argumento ni por tubería).
 	Password func(prompt string) (string, error)
+	// Command ejecuta un programa externo (go, o el propio posta tras
+	// actualizar). nil: el real.
+	Command func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, error)
 }
 
 // terminalPassword lee la contraseña de la terminal sin mostrarla.
@@ -161,6 +164,9 @@ Comandos:
   audit [--event E] [--since 24h] [--text T] [--limit N]   registro de seguridad
   audit verify                    comprobar que el registro no se ha alterado
   tui                             panel de control: buzón, dispositivos, auditoría, servicio, configuración y ayuda
+  setup [--yes]                   asistente de instalación: agentes, servicio y contraseña
+  update                          ¿hay una versión nueva?
+  upgrade [--ref latest|main|vX]  compilar la última versión, sustituir este binario y reiniciar el servicio
   auth set | status                crear o cambiar la contraseña de Posta (la piden las acciones que conceden confianza)
   config                          ver la configuración (ruta: config path)
   config get CLAVE | set CLAVE VALOR   leer o cambiar un ajuste (p. ej. seguridad.perfil estricto)
@@ -230,8 +236,14 @@ func run(ctx context.Context, args []string, sys IO) error {
 
 	switch rest[0] {
 	case "version":
-		fmt.Fprintln(sys.Out, kernel.Version)
+		fmt.Fprintln(sys.Out, e.versionString())
 		return nil
+	case "update":
+		return e.updateCmd(ctx, rest[1:])
+	case "upgrade":
+		return e.upgradeCmd(ctx, rest[1:])
+	case "setup":
+		return e.setupCmd(ctx, rest[1:])
 	case "help", "-h", "--help":
 		fmt.Fprint(sys.Out, usage)
 		return nil

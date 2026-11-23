@@ -65,6 +65,12 @@ func (i Installer) ProtectedPaths() []string {
 	return []string{filepath.Join(dir, "opencode.json"), filepath.Join(dir, "plugins"), commandPath(dir)}
 }
 
+// Installed indica si el plugin de Posta está en la configuración de OpenCode.
+func (i Installer) Installed(opts agent.InstallOptions) bool {
+	dir, err := i.ConfigDir(opts)
+	return err == nil && exists(pluginPath(dir))
+}
+
 func (i Installer) Install(_ context.Context, opts agent.InstallOptions) (agent.Report, error) {
 	if opts.Binary == "" || !filepath.IsAbs(opts.Binary) {
 		return agent.Report{}, errs.Newf(errs.Invalid, "se necesita la ruta absoluta del ejecutable, no %q", opts.Binary)
