@@ -168,10 +168,11 @@ func TestDryRunChangesNothing(t *testing.T) {
 	inst, opts := installer(dir, reg)
 	opts.DryRun = true
 	rep, err := inst.Install(ctx, opts)
-	if err != nil || len(rep.Changes) != 2 {
+	if err != nil || len(rep.Changes) != 3 { // settings, comando /confiar, MCP
 		t.Fatalf("dry-run: %+v %v", rep, err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "settings.json")); !os.IsNotExist(err) || len(reg.calls) != 0 {
+	_, errCmd := os.Stat(filepath.Join(dir, "commands", "confiar.md"))
+	if _, err := os.Stat(filepath.Join(dir, "settings.json")); !os.IsNotExist(err) || !os.IsNotExist(errCmd) || len(reg.calls) != 0 {
 		t.Fatal("dry-run modificó algo")
 	}
 }

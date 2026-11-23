@@ -17,6 +17,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/memory"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/storage"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport"
+	"github.com/AlejandroMoralBermejo/posta/internal/kernel/untrusted"
 	"github.com/AlejandroMoralBermejo/posta/plugins/handoff"
 	"github.com/AlejandroMoralBermejo/posta/plugins/inbox"
 )
@@ -50,6 +51,14 @@ func FromStorage(o storage.Observation, preview int) Observation {
 	}
 	if r := []rune(o.Content); preview > 0 && len(r) > preview {
 		out.Content, out.Truncated = string(r[:preview])+"…", true
+	}
+	if o.Origin != "" && o.Origin != storage.OriginLocal {
+		// Contenido de otro dispositivo: se entrega SIEMPRE envuelto (ADR 0019),
+		// también al buscarlo en la memoria, título incluido. Así el agente lo
+		// ve como información y el guardián detecta la contaminación.
+		out.Content = untrusted.Wrap(untrusted.Content{Kind: "memoria", Origin: o.Origin, User: o.Person,
+			ReceivedAt: o.CreatedAt, Trusted: true, Body: "Título: " + o.Title + "\n\n" + out.Content})
+		out.Title = "(contenido externo de " + o.Origin + ")"
 	}
 	return out
 }
