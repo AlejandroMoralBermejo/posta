@@ -194,7 +194,7 @@ flowchart TD
 
 - El núcleo **nunca** importa ni nombra a un plugin. Un test de neutralidad falla si lo hace (#4).
 - Un plugin **nunca** importa los internos de otro plugin; se comunican por eventos o puertos.
-- Las fronteras las imponen el compilador (`internal/`) y CI (regla de importaciones con depguard o go-arch-lint), no la convención. Lección aprendida de Turing, donde `incident.module.ts` importa infraestructura del módulo `alerts`.
+- Las fronteras las imponen el compilador (`internal/`) y tests propios en `internal/archtest` que corren en CI ([ADR 0013](adr/0013-fronteras-con-tests-propios.md)), no la convención. Lección aprendida de Turing, donde `incident.module.ts` importa infraestructura del módulo `alerts`.
 
 ### 4.3 Contrato de plugin
 
