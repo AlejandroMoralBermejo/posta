@@ -2,6 +2,7 @@ package inbox_test
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -186,7 +187,7 @@ func TestWaitReturnsTheNextItemWrapped(t *testing.T) {
 		}
 		got := make(chan result, 1)
 		go func() {
-			it, w, err := f.svc.Wait(ctx, inbox.WaitOptions{After: old.ID, From: "pc", Poll: time.Millisecond})
+			it, w, err := f.svc.Wait(ctx, inbox.WaitOptions{After: old.ID, Filter: inbox.Filter{From: "pc"}, Poll: time.Millisecond})
 			got <- result{it, w, err}
 		}()
 
@@ -233,4 +234,85 @@ func TestWaitReturnsExistingUnreadImmediately(t *testing.T) {
 			t.Fatal("Wait devolvió otra vez un elemento ya leído")
 		}
 	})
+}
+
+func TestAddressingAndFilters(t *testing.T) {
+	stores(t, func(t *testing.T, f fixture) {
+		names := map[string]string{"9a1f0000-pc-session": "Engram compartido entre dispositivos"}
+		f.svc.SetNamer(func(_ context.Context, id string) string { return names[id] })
+		recv := func(to, fromSession, body string) inbox.Item {
+			it, err := f.svc.Receive(ctx, pc, inbox.Delivery{Type: inbox.TypeMessage, Body: body, To: to, FromSession: fromSession})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return it
+		}
+		byName := recv("engram compartido entre dispositivos", "6dd9c393-linux", "por nombre: dime tu id")
+		byID := recv("9a1f0000-pc-session", "6dd9c393-linux", "por id completo")
+		byPrefix := recv("9a1f0000", "6dd9c393-linux", "por id abreviado")
+		other := recv("otra-sesion", "6dd9c393-linux", "para otra sesión")
+		anyone := recv("", "", "para cualquiera: compilación lista")
+		short := recv("9a1f", "", "prefijo demasiado corto")
+
+		ids := func(fl inbox.Filter) map[int64]bool {
+			items, err := f.svc.Find(ctx, fl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := map[int64]bool{}
+			for _, it := range items {
+				out[it.ID] = true
+			}
+			return out
+		}
+		mine := ids(inbox.Filter{Me: "9a1f0000-pc-session"})
+		if !mine[byName.ID] || !mine[byID.ID] || !mine[byPrefix.ID] || mine[other.ID] || mine[anyone.ID] || mine[short.ID] || len(mine) != 3 {
+			t.Fatalf("--me = %v", mine)
+		}
+		if got := ids(inbox.Filter{From: "6dd9c393-linux"}); len(got) != 4 || got[anyone.ID] {
+			t.Fatalf("--from sesión = %v", got)
+		}
+		if got := ids(inbox.Filter{From: "pc"}); len(got) != 6 {
+			t.Fatalf("--from dispositivo = %v", got)
+		}
+		if got := ids(inbox.Filter{Text: "COMPILACIÓN"}); len(got) != 1 || !got[anyone.ID] {
+			t.Fatalf("--text = %v", got)
+		}
+
+		// wait --me solo despierta con lo dirigido a esa sesión.
+		_, _, _ = f.svc.Read(ctx, byName.ID)
+		_, _, _ = f.svc.Read(ctx, byID.ID)
+		it, wrapped, err := f.svc.Wait(ctx, inbox.WaitOptions{Filter: inbox.Filter{Me: "9a1f0000-pc-session"}, Poll: time.Millisecond})
+		if err != nil || it.ID != byPrefix.ID || !strings.Contains(wrapped, "De la sesión: 6dd9c393-linux") || !strings.Contains(wrapped, "Para: 9a1f0000") {
+			t.Fatalf("Wait --me = %+v, %v\n%s", it, err, wrapped)
+		}
+		wctx, cancel := context.WithCancel(ctx)
+		cancel()
+		_, _, err = f.svc.Wait(wctx, inbox.WaitOptions{Filter: inbox.Filter{Me: "9a1f0000-pc-session"}, Poll: time.Millisecond})
+		errstest.AssertCode(t, err, errs.Timeout) // lo demás no es para esta sesión
+	})
+}
+
+func TestOldInboxDatabaseIsMigrated(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "inbox.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+		project TEXT NOT NULL DEFAULT '', reply_to INTEGER NOT NULL DEFAULT 0, from_id TEXT NOT NULL, from_name TEXT NOT NULL, from_user TEXT NOT NULL,
+		boot_id TEXT NOT NULL, received_at INTEGER NOT NULL, read_at INTEGER, pinned INTEGER NOT NULL DEFAULT 0, memory_id INTEGER NOT NULL DEFAULT 0);
+		INSERT INTO items (type, title, body, from_id, from_name, from_user, boot_id, received_at) VALUES ('mensaje', 'viejo', 'hola', 'n', 'pc', 'u', 'b', 1);`); err != nil {
+		t.Fatal(err)
+	}
+	_ = old.Close()
+	s, err := inbox.OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	items, err := s.List(ctx, false)
+	if err != nil || len(items) != 1 || items[0].Title != "viejo" || items[0].To != "" {
+		t.Fatalf("tras migrar: %+v %v", items, err)
+	}
 }

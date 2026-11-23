@@ -244,3 +244,50 @@ func TestSessionHooks(t *testing.T) {
 	_, err = claudecode.ParseHookInput(strings.NewReader(`{"cwd":"/x"}`))
 	errstest.AssertCode(t, err, errs.Invalid)
 }
+
+func writeTranscript(t *testing.T, lines ...string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "sesion.jsonl")
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestTranscriptNamePrefersUserTitle(t *testing.T) {
+	long := `{"type":"assistant","message":"` + strings.Repeat("x", 200000) + ` title"}`
+	p := writeTranscript(t,
+		`{"type":"ai-title","aiTitle":"Primer título","sessionId":"s"}`,
+		long,
+		`{"type":"ai-title","aiTitle":"Engram compartido entre dispositivos","sessionId":"s"}`)
+	if got := claudecode.TranscriptName(p); got != "Engram compartido entre dispositivos" {
+		t.Fatalf("título = %q", got)
+	}
+	p = writeTranscript(t,
+		`{"type":"custom-title","customTitle":"Mi nombre","sessionId":"s"}`,
+		`{"type":"ai-title","aiTitle":"Generado después","sessionId":"s"}`)
+	if got := claudecode.TranscriptName(p); got != "Mi nombre" {
+		t.Fatalf("el nombre puesto por el usuario debe ganar: %q", got)
+	}
+	if claudecode.TranscriptName(filepath.Join(t.TempDir(), "no")) != "" {
+		t.Fatal("un registro inexistente debe dar nombre vacío")
+	}
+}
+
+func TestSessionsRegistry(t *testing.T) {
+	s, err := claudecode.OpenSessions(filepath.Join(t.TempDir(), "claudecode.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	p := writeTranscript(t, `{"type":"ai-title","aiTitle":"Sesión A","sessionId":"a"}`)
+	if err := s.Record(ctx, claudecode.HookInput{SessionID: "a", TranscriptPath: p}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Name(ctx, "a"); got != "Sesión A" {
+		t.Fatalf("Name = %q", got)
+	}
+	if s.Name(ctx, "desconocida") != "" {
+		t.Fatal("sesión desconocida debe dar nombre vacío")
+	}
+}
