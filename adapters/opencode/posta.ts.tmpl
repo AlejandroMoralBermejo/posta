@@ -1,0 +1,193 @@
+// Posta para OpenCode: memoria compartida entre dispositivos, buzón y
+// guardián de contaminación. Lo genera `posta install opencode`; no lo
+// edites a mano (se sobrescribe al reinstalar).
+//
+// Todo el trabajo lo hace el ejecutable de Posta (`posta hook opencode …`):
+// este plugin solo traduce los eventos de OpenCode. Si Posta no responde, el
+// guardián BLOQUEA (fallo cerrado).
+import type { Plugin } from "@opencode-ai/plugin"
+import { appendFileSync } from "node:fs"
+
+const POSTA = {{BINARY}}
+
+// Diagnóstico: con POSTA_PLUGIN_LOG=/ruta/archivo se registra cada evento.
+const LOG = process.env.POSTA_PLUGIN_LOG ?? ""
+function dbg(...parts: unknown[]) {
+  if (!LOG) return
+  try {
+    appendFileSync(LOG, new Date().toISOString() + " " + parts.map((p) => (typeof p === "string" ? p : JSON.stringify(p))).join(" ") + "\n")
+  } catch {
+    // el diagnóstico nunca rompe el plugin
+  }
+}
+
+// Herramientas de Posta cuyo parámetro `me` identifica a la sesión que ENVÍA.
+const ME_TOOLS = new Set(["posta_msg_send", "posta_inbox_reply", "posta_handoff_send"]) // en inbox_list/inbox_wait «me» es un filtro: no se toca
+
+type Reply = { decision?: string; reason?: string; context?: string }
+
+async function hook(event: string, payload: Record<string, unknown>): Promise<{ code: number; out: Reply; stderr: string }> {
+  const proc = Bun.spawn([POSTA, "hook", "opencode", event], { stdin: "pipe", stdout: "pipe", stderr: "pipe" })
+  proc.stdin.write(JSON.stringify(payload))
+  proc.stdin.end()
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  let out: Reply = {}
+  try {
+    out = stdout.trim() ? JSON.parse(stdout) : {}
+  } catch {
+    out = {}
+  }
+  return { code, out, stderr }
+}
+
+export const Posta: Plugin = async ({ client, directory }) => {
+  // Sesiones hijas (subagentes) → sesión raíz: heredan su contaminación y su
+  // confianza. Si no, un subagente actuaría sin el guardián.
+  const parent = new Map<string, string>()
+  const context = new Map<string, string>()
+  const pending = new Map<string, string>()
+  const watching = new Set<string>()
+  // Sesión activa: el evento del prompt de sistema no siempre trae el
+  // sessionID; chat.message sí (se llama con cada mensaje del usuario).
+  let active = ""
+  const introduced = new Set<string>()
+
+  const root = (id: string): string => {
+    let cur = id
+    for (let i = 0; i < 32 && parent.has(cur); i++) cur = parent.get(cur)!
+    return cur
+  }
+
+  // Una sola carga por sesión; quien llegue mientras se carga espera a la
+  // misma promesa (OpenCode no espera a los eventos: el prompt de sistema
+  // puede construirse antes de que termine session.created).
+  const starting = new Map<string, Promise<void>>()
+  function start(id: string): Promise<void> {
+    if (parent.has(id)) return Promise.resolve()
+    let p = starting.get(id)
+    if (!p) {
+      p = hook("session-start", { session_id: id, cwd: directory })
+        .then((r) => {
+          context.set(id, r.out.context ?? "")
+        })
+        .catch(() => {
+          // sin contexto inicial: la memoria sigue disponible por MCP
+        })
+      starting.set(id, p)
+    }
+    return p
+  }
+
+  // Con la sesión en espera, vigila el buzón y la despierta si llega algo.
+  async function watch(id: string) {
+    if (watching.has(id) || parent.has(id)) return
+    watching.add(id)
+    try {
+      const r = await hook("wait", { session_id: id, cwd: directory })
+      if (r.code === 2 && r.stderr.trim()) {
+        await client.session.prompt({ path: { id }, body: { parts: [{ type: "text", text: r.stderr.trim() }] } })
+      }
+    } catch {
+      // el aviso llegará con el siguiente mensaje
+    } finally {
+      watching.delete(id)
+    }
+  }
+
+  return {
+    event: async ({ event }) => {
+      const p: any = (event as any).properties ?? {}
+      dbg("event", event.type, p.info?.id ?? p.sessionID ?? "")
+      if (event.type === "session.created") {
+        const info = p.info ?? {}
+        if (info.id && info.parentID) parent.set(info.id, info.parentID)
+        else if (info.id) await start(info.id)
+      }
+      if (event.type === "session.deleted") {
+        const id = p.info?.id
+        if (id && !parent.has(id)) await hook("session-end", { session_id: id, cwd: directory }).catch(() => {})
+        if (id) {
+          parent.delete(id)
+          context.delete(id)
+          starting.delete(id)
+          introduced.delete(id)
+        }
+      }
+      if (event.type === "session.idle" && p.sessionID) void watch(root(p.sessionID))
+    },
+
+    // Guardián: decide antes de cada herramienta. OpenCode no permite que un
+    // plugin pregunte al humano, así que lo que en Claude Code sería «pedir
+    // aprobación» aquí se bloquea con el motivo (y /confiar lo levanta).
+    "tool.execute.before": async (input, output) => {
+      // El id de esta sesión, para que los otros agentes puedan responder.
+      if (ME_TOOLS.has(input.tool) && output.args && !output.args.me) output.args.me = root(input.sessionID)
+      let r
+      try {
+        r = await hook("pre-tool-use", { session_id: root(input.sessionID), cwd: directory, tool_name: input.tool, tool_input: output.args })
+      } catch {
+        throw new Error("Posta: el guardián no respondió; por seguridad la acción se bloquea.")
+      }
+      if (r.code !== 0 || r.out.decision !== "allow") {
+        throw new Error(r.out.reason || "Posta: el guardián no pudo evaluar esta acción; se bloquea por seguridad.")
+      }
+    },
+
+    // Marca la sesión si la herramienta trajo contenido de otro dispositivo y
+    // añade los avisos del buzón. Si no se puede comprobar, no se entrega la
+    // salida (fallo cerrado).
+    "tool.execute.after": async (input, output: any) => {
+      const r = await hook("post-tool-use", {
+        session_id: root(input.sessionID), cwd: directory, tool_name: input.tool, tool_input: (input as any).args, tool_response: output,
+      }).catch(() => ({ code: -1, out: {} as Reply, stderr: "" }))
+      if (r.code !== 0) throw new Error("Posta: no se pudo revisar la salida de la herramienta; se descarta por seguridad.")
+      if (r.out.context && typeof output?.output === "string") output.output += "\n\n" + r.out.context
+    },
+
+    // /confiar DISPOSITIVO: solo desde un comando escrito por el humano en la
+    // sesión principal (los subagentes no pasan por aquí).
+    "command.execute.before": async (input) => {
+      if (input.command !== "{{TRUST}}" || parent.has(input.sessionID)) return
+      const r = await hook("trust", { session_id: input.sessionID, cwd: directory, prompt: "/{{TRUST}} " + (input.arguments ?? "") })
+      if (r.out.context) pending.set(input.sessionID, r.out.context)
+    },
+
+    // Contexto de Posta y avisos del buzón: van en el mensaje del usuario.
+    // (En OpenCode 1.17 lo que un plugin añade al prompt de sistema no llega
+    // al modelo: comprobado.) Primer mensaje de la sesión: el contexto; los
+    // siguientes: solo los avisos nuevos y la respuesta de /confiar.
+    "chat.message": async (input, output: any) => {
+      dbg("chat.message", input.sessionID)
+      if (!input.sessionID || parent.has(input.sessionID)) return
+      const id = root(input.sessionID)
+      active = id
+      await start(id)
+      const blocks: string[] = []
+      if (!introduced.has(id)) {
+        introduced.add(id)
+        const c = context.get(id)
+        if (c) blocks.push(c)
+      }
+      const note = pending.get(id)
+      if (note) {
+        blocks.push(note)
+        pending.delete(id)
+      }
+      const r = await hook("notes", { session_id: id, cwd: directory }).catch(() => ({ code: 0, out: {} as Reply, stderr: "" }))
+      if (r.out.context) blocks.push(r.out.context)
+      const part = (output.parts ?? []).find((p: any) => p?.type === "text" && typeof p.text === "string")
+      dbg("chat.inject", { blocks: blocks.length, part: !!part })
+      if (!blocks.length || !part) return
+      part.text = "[Posta]\n" + blocks.join("\n\n") + "\n[/Posta]\n\n" + part.text
+    },
+
+    "experimental.session.compacting": async (input, output) => {
+      const c = context.get(root(input.sessionID))
+      if (c) output.context.push(c)
+    },
+  }
+}

@@ -34,6 +34,7 @@ Cada decisión de diseño relevante tiene un ADR. Un ADR **nunca se borra**: si 
 | [0026](0026-configuracion.md) | Configuración e interruptores de seguridad | accepted |
 | [0027](0027-alias-de-dispositivo.md) | Alias de dispositivo | accepted |
 | [0028](0028-avisos-del-buzon.md) | Avisos del buzón al agente | accepted |
+| [0029](0029-opencode.md) | Integración con OpenCode | accepted |
 
 ## Plantilla
 
