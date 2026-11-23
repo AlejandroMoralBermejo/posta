@@ -190,10 +190,23 @@ func TestInvalidInputsAreRejected(t *testing.T) {
 	errstest.AssertCode(t, err, errs.Invalid)
 }
 
-func TestHookCommandQuotesPathsWithSpaces(t *testing.T) {
-	got := claudecode.HookCommand(`C:\Program Files\posta\posta.exe`, "session-start")
-	if got != `"C:\Program Files\posta\posta.exe" hook claudecode session-start` {
-		t.Fatalf("HookCommand = %s", got)
+// Issue #53: en Windows, Claude Code ejecuta los hooks con Git Bash, que
+// elimina las barras invertidas de una ruta sin comillas.
+func TestHookCommandWorksInGitBashAndPowerShell(t *testing.T) {
+	cases := map[string]string{
+		`C:\Users\aleja\AppData\Local\posta\bin\posta.exe`: `C:/Users/aleja/AppData/Local/posta/bin/posta.exe hook claudecode session-start`,
+		`C:\Program Files\posta\posta.exe`:                 `"C:/Program Files/posta/posta.exe" hook claudecode session-start`,
+		`/home/alejandro/.local/bin/posta`:                 `/home/alejandro/.local/bin/posta hook claudecode session-start`,
+		`/Users/ana/mis cosas/posta`:                       `"/Users/ana/mis cosas/posta" hook claudecode session-start`,
+	}
+	for bin, want := range cases {
+		got := claudecode.HookCommand(bin, "session-start")
+		if got != want {
+			t.Errorf("HookCommand(%q) = %s, se esperaba %s", bin, got, want)
+		}
+		if strings.Contains(got, `\`) {
+			t.Errorf("HookCommand(%q) conserva barras invertidas, que Git Bash eliminaría: %s", bin, got)
+		}
 	}
 }
 
