@@ -101,6 +101,9 @@ var (
 	PeerIsSelf            = def("peer.self", "Un dispositivo no puede emparejarse consigo mismo", ExitInvalid, MCPInvalidParams)
 	PeerTooManyRequests   = def("peer.too_many_requests", "Hay demasiadas solicitudes de emparejamiento pendientes", ExitUnavailable, MCPUnavailable)
 
+	TransportSelf  = def("transport.self", "El destino es este mismo dispositivo: Posta envía a tus otros dispositivos", ExitInvalid, MCPInvalidParams)
+	SessionUnknown = def("session.unknown", "No hay ninguna sesión con ese id o nombre en el dispositivo de destino", ExitNotFound, MCPNotFound)
+
 	TransportRemoteError = def("transport.remote_error", "El dispositivo remoto devolvió un error sin código conocido", ExitInternal, MCPInternal)
 )
 

@@ -302,6 +302,7 @@ func New(svc *memory.Service, defaultProject, version string, opts ...Option) *m
 		addMessaging(s, o.net)
 		if o.inbox != nil {
 			addReply(s, o.inbox, o.net)
+			addSessions(s, o.inbox, o.net)
 			addHandoff(s, o.inbox, o.net, proj)
 		}
 	}
@@ -352,6 +353,45 @@ func addReply(s *mcp.Server, box *inbox.Service, net func() transport.Transport)
 		func(ctx context.Context, _ *mcp.CallToolRequest, in InboxReplyIn) (*mcp.CallToolResult, InboxReplyOut, error) {
 			p, id, me, err := box.Reply(ctx, net(), in.ID, in.Text, in.Me)
 			return nil, InboxReplyOut{To: p.Name, ID: id, Me: me}, err
+		})
+}
+
+// Directorio de sesiones (issue #100).
+type (
+	SessionsListIn struct {
+		Device string `json:"device,omitempty" jsonschema:"equipo del que listar las sesiones (sin él: este equipo)"`
+	}
+	SessionsListOut struct {
+		Device   string              `json:"device"`
+		Sessions []inbox.SessionInfo `json:"sessions"`
+	}
+)
+
+func addSessions(s *mcp.Server, box *inbox.Service, net func() transport.Transport) {
+	mcp.AddTool(s, &mcp.Tool{Name: "sessions_list", Description: "Lista las sesiones de agente recientes de un equipo (nombre, id corto, agente, proyecto). Úsala para saber a qué sesión escribir con msg_send(to=…) en vez de pedirle el id al usuario."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in SessionsListIn) (*mcp.CallToolResult, SessionsListOut, error) {
+			tr := net()
+			local := func() (*mcp.CallToolResult, SessionsListOut, error) {
+				out := SessionsListOut{Device: "este equipo", Sessions: box.LocalSessions(ctx)}
+				if self, err := tr.Self(ctx); err == nil {
+					out.Device = self.Name
+				}
+				if out.Sessions == nil {
+					out.Sessions = []inbox.SessionInfo{}
+				}
+				return nil, out, nil
+			}
+			if in.Device == "" {
+				return local()
+			}
+			p, list, err := inbox.ListSessions(ctx, tr, in.Device)
+			if code, _ := errs.CodeOf(err); code == errs.TransportSelf {
+				return local()
+			}
+			if list == nil {
+				list = []inbox.SessionInfo{}
+			}
+			return nil, SessionsListOut{Device: p.Name, Sessions: list}, err
 		})
 }
 

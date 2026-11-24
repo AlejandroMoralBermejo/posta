@@ -88,6 +88,7 @@ type Service struct {
 	now      func() time.Time
 	namer    Namer
 	resolver Resolver
+	sessions Sessions
 	gold     func(fromID string) bool
 }
 
@@ -217,6 +218,9 @@ func validate(d Delivery) (Delivery, error) {
 func (s *Service) Receive(ctx context.Context, from transport.Peer, d Delivery) (Item, error) {
 	d, err := validate(d)
 	if err != nil {
+		return Item{}, err
+	}
+	if err := s.checkAddressee(ctx, strings.TrimSpace(d.To)); err != nil {
 		return Item{}, err
 	}
 	if d.MsgID != "" {

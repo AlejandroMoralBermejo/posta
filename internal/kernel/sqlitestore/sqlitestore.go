@@ -236,6 +236,33 @@ func (s *Store) Session(ctx context.Context, id string) (storage.Session, error)
 	return out, nil
 }
 
+// RecentSessions devuelve las sesiones empezadas desde since, las más
+// recientes primero (como mucho limit). Las importadas (Engram) son antiguas
+// y quedan fuera de la ventana.
+func (s *Store) RecentSessions(ctx context.Context, since time.Time, limit int) ([]storage.Session, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, project, agent, started_at, ended_at, summary FROM sessions
+		WHERE started_at >= ? ORDER BY started_at DESC LIMIT ?`, since.UnixNano(), limit)
+	if err != nil {
+		return nil, failure(err, "listar sesiones")
+	}
+	defer func() { _ = rows.Close() }()
+	var out []storage.Session
+	for rows.Next() {
+		var x storage.Session
+		var started int64
+		var ended sql.NullInt64
+		if err := rows.Scan(&x.ID, &x.Project, &x.Agent, &started, &ended, &x.Summary); err != nil {
+			return nil, failure(err, "leer sesión")
+		}
+		x.StartedAt = fromNanos(started)
+		if ended.Valid {
+			x.EndedAt = fromNanos(ended.Int64)
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
 // ---- Memorias -------------------------------------------------------------
 
 const obsColumns = `id, COALESCE(session_id, ''), type, title, content, project, scope, topic_key,

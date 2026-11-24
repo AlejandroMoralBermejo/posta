@@ -39,7 +39,9 @@ func ParseHookInput(r io.Reader) (HookInput, error) {
 
 // SessionStart abre (o reutiliza, en resume/compact) la sesión y escribe en
 // out el contexto del proyecto, que Claude Code añade a la conversación.
-func SessionStart(ctx context.Context, svc *memory.Service, in HookInput, project string, out io.Writer) error {
+//
+// device describe este equipo y los otros (lo compone la CLI; "" si no se sabe).
+func SessionStart(ctx context.Context, svc *memory.Service, in HookInput, project, device string, out io.Writer) error {
 	if _, err := svc.StartSession(ctx, storage.Session{ID: in.SessionID, Project: project, Agent: AgentName}); err != nil {
 		if code, _ := errs.CodeOf(err); code != errs.StorageConflict { // ya existía: resume / compact
 			return err
@@ -49,7 +51,7 @@ func SessionStart(ctx context.Context, svc *memory.Service, in HookInput, projec
 	if err != nil {
 		return err
 	}
-	fmt.Fprint(out, FormatContext(project, in.SessionID, c))
+	fmt.Fprint(out, FormatContext(project, in.SessionID, device, c))
 	return nil
 }
 
@@ -64,15 +66,18 @@ func SessionEnd(ctx context.Context, svc *memory.Service, in HookInput) error {
 }
 
 // FormatContext es el texto que recibe el agente al empezar la sesión.
-func FormatContext(project, sessionID string, c memory.Context) string {
+func FormatContext(project, sessionID, device string, c memory.Context) string {
 	// Lo recibido de otros dispositivos no entra en el contexto inicial: solo
 	// se ve, envuelto, al pedirlo (buzón o búsqueda).
 	c.Summaries, c.Recent = ownOnly(c.Summaries), ownOnly(c.Recent)
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Posta — memoria de «%s»\n\n", project)
 	fmt.Fprintf(&b, "Tu id de agente (sesión): %s\n", sessionID)
+	if device != "" {
+		b.WriteString(device + "\n")
+	}
 	b.WriteString("Memoria: mem_search, mem_get_observation, mem_save, mem_session_summary.\n")
-	b.WriteString("Otros agentes: msg_send(device, text, to=nombre o id de su sesión, me=tu id) · inbox_reply(id, text, me=tu id) · inbox_wait(me=tu id) para escuchar solo lo tuyo.\n")
+	b.WriteString("Otros agentes: sessions_list(device) para ver sus sesiones · msg_send(device, text, to=nombre o id de su sesión, me=tu id) · inbox_reply(id, text, me=tu id) · inbox_wait(me=tu id) para escuchar solo lo tuyo.\n")
 	b.WriteString("Incluye SIEMPRE me=tu id al escribir: así el otro agente puede responderte por id.\n")
 	if len(c.Summaries) > 0 {
 		b.WriteString("\n### Última sesión\n\n")

@@ -61,6 +61,8 @@ func postTool(d device, session string) string {
 func TestInboxNoteWhileWorking(t *testing.T) {
 	linux, pc := notifyPair(t)
 	const a, b = "sesion-aaaaaaaa-1111", "sesion-bbbbbbbb-2222"
+	registerSession(t, linux, a, "A")
+	registerSession(t, linux, b, "B")
 
 	if out := postTool(linux, a); out != "" {
 		t.Fatalf("sin mensajes no hay aviso: %q", out)
@@ -103,6 +105,7 @@ func TestInboxNoteWhileWorking(t *testing.T) {
 func TestStopWatcherWakesTheIdleSession(t *testing.T) {
 	linux, pc := notifyPair(t)
 	const a = "sesion-cccccccc-3333"
+	registerSession(t, linux, a, "a")
 	type result struct {
 		stderr string
 		code   int

@@ -118,6 +118,11 @@ func (c Config) route(self transport.Peer) transport.Handler {
 				c.logf("solicitud de contexto de %s (%s)", from.Name, from.User)
 				return c.Handoff.Handle(ctx, from, req)
 			}
+		case inbox.KindSessions:
+			if c.Inbox != nil {
+				c.logf("directorio de sesiones pedido por %s (%s)", from.Name, from.User)
+				return c.Inbox.HandleSessions(ctx, from, req)
+			}
 		case inbox.KindDeliver:
 			if c.Inbox != nil {
 				c.logf("entrega en el buzón de %s (%s)", from.Name, from.User)

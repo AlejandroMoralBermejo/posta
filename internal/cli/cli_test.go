@@ -621,15 +621,10 @@ func TestSessionAddressedConversation(t *testing.T) {
 	}
 
 	const linuxID, pcEngram, pcOther = "6dd9c393-6c29-43f7-aca5-03e0f3672bb5", "9a1f2b3c-0000-4000-8000-000000000001", "77777777-0000-4000-8000-000000000002"
-	// Las dos sesiones de Claude Code del PC se registran con su hook de inicio.
-	for id, title := range map[string]string{pcEngram: "Engram compartido entre dispositivos", pcOther: "Otra tarea"} {
-		tr := filepath.Join(t.TempDir(), id+".jsonl")
-		_ = os.WriteFile(tr, []byte(`{"type":"ai-title","aiTitle":"`+title+`","sessionId":"`+id+`"}`+"\n"), 0o600)
-		payload := `{"session_id":"` + id + `","transcript_path":"` + filepath.ToSlash(tr) + `","cwd":"/tmp","hook_event_name":"SessionStart","source":"startup"}`
-		if out, _, code := pc.run(payload, "hook", "claudecode", "session-start"); code != 0 || !strings.Contains(out, "Tu id de agente (sesión): "+id) {
-			t.Fatalf("hook de %s: %q", title, out)
-		}
-	}
+	// Las sesiones de Claude Code se registran con su hook de inicio.
+	registerSession(t, pc, pcEngram, "Engram compartido entre dispositivos")
+	registerSession(t, pc, pcOther, "Otra tarea")
+	registerSession(t, linux, linuxID, "Posta")
 
 	type res struct {
 		out  string
@@ -740,4 +735,18 @@ func TestHandoffSendAndAskBetweenDevices(t *testing.T) {
 	if _, _, code := pc.run("", "ask", "portatil", "--project", "vacio"); code != errs.ExitNotFound {
 		t.Fatalf("ask de proyecto sin contexto: %d", code)
 	}
+}
+
+// registerSession simula el hook de inicio de una sesión de Claude Code en d
+// y devuelve el contexto inicial que recibe el agente.
+func registerSession(t *testing.T, d device, id, title string) string {
+	t.Helper()
+	tr := filepath.Join(t.TempDir(), id+".jsonl")
+	_ = os.WriteFile(tr, []byte(`{"type":"ai-title","aiTitle":"`+title+`","sessionId":"`+id+`"}`+"\n"), 0o600)
+	payload := `{"session_id":"` + id + `","transcript_path":"` + filepath.ToSlash(tr) + `","cwd":"/tmp/proyecto","hook_event_name":"SessionStart","source":"startup"}`
+	out, _, code := d.run(payload, "hook", "claudecode", "session-start")
+	if code != 0 || !strings.Contains(out, "Tu id de agente (sesión): "+id) {
+		t.Fatalf("hook de %s: %q", title, out)
+	}
+	return out
 }
