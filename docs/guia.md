@@ -49,7 +49,7 @@ go install github.com/AlejandroMoralBermejo/posta/cmd/posta@latest && posta setu
 
 **`posta setup`** te pregunta paso a paso:
 
-1. **Agentes:** detecta Claude Code y OpenCode y te pregunta en cuáles instalar Posta. En OpenCode **sustituye a Engram** si lo tenías, de forma reversible.
+1. **Skills y agentes:** te pregunta si instalas las **skills de Posta** (lo que tu agente necesita saber para usar Posta: memoria, hablar con otros agentes, traspasos, seguridad y diagnóstico; ver [skills/README.md](../skills/README.md)). Después detecta Claude Code y OpenCode y te pregunta en cuáles instalar Posta. En OpenCode **sustituye a Engram** si lo tenías, de forma reversible.
 2. **Servicio:** arranca Posta con tu sesión. Así recibes mensajes y peticiones de tus otros equipos aunque no tengas ningún agente abierto.
 3. **Contraseña de Posta:** la piden las acciones que conceden confianza (sección 7). **Apúntala bien.**
 
@@ -288,7 +288,9 @@ posta update      # ¿hay versión nueva?
 posta upgrade     # instalarla
 ```
 
-`upgrade` compila la última versión, sustituye el binario en su sitio, reinicia el servicio y actualiza los hooks y el plugin de tus agentes. `posta version` muestra la versión y el commit, por ejemplo `0.1.0 (dce487e)`.
+`upgrade` compila la última versión, sustituye el binario en su sitio, reinicia el servicio y actualiza los hooks, el plugin y las skills de tus agentes.
+
+> ¿Instalaste Posta antes de que existieran las skills? Instálalas una vez con `posta install claudecode` (u `opencode`); desde ahí, `upgrade` las mantiene al día. `posta version` muestra la versión y el commit, por ejemplo `0.1.0 (dce487e)`.
 
 ## 11. Notas por plataforma
 

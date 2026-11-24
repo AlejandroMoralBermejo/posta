@@ -63,7 +63,7 @@ go env -w GOPRIVATE=github.com/AlejandroMoralBermejo        # una vez por equipo
 go install github.com/AlejandroMoralBermejo/posta/cmd/posta@latest && posta setup
 ```
 
-`posta setup` es un asistente: detecta **Claude Code** y **OpenCode**, conecta Posta con ellos, lo deja arrancando con tu sesión y te pide crear la contraseña.
+`posta setup` es un asistente: detecta **Claude Code** y **OpenCode**, conecta Posta con ellos, instala sus **[skills](skills/README.md)** (el «manual» de Posta para tu agente), lo deja arrancando con tu sesión y te pide crear la contraseña.
 
 Después, empareja tus equipos:
 
@@ -113,6 +113,7 @@ Un mensaje de otro equipo podría intentar engañar a tu agente (*prompt injecti
 | | |
 |---|---|
 | 📖 [Guía de uso](docs/guia.md) | Para usar Posta: empieza aquí |
+| 🧩 [Skills](skills/README.md) | Lo que aprende tu agente para usar Posta |
 | ⚙️ [Instalación](docs/instalacion.md) | Instalar, actualizar y probar la red |
 | 🧪 [Prueba de extremo a extremo](docs/prueba-e2e.md) | Escenarios y resultados antes de cada versión |
 | 🚨 [Códigos de error](docs/errores.md) | Todos los códigos, con salida y equivalente MCP |

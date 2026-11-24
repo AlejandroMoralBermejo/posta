@@ -190,7 +190,11 @@ func (e *env) upgradeCmd(ctx context.Context, args []string) error {
 	// va dentro del binario: hay que regenerarlo).
 	steps := [][]string{{"service", "install"}}
 	for _, a := range e.installedAgents() {
-		steps = append(steps, []string{"install", a})
+		step := []string{"install", a}
+		if !e.skillsInstalled(a) {
+			step = append(step, "--no-skills") // respeta la elección de no instalarlas
+		}
+		steps = append(steps, step)
 	}
 	for _, s := range steps {
 		out, err := e.command(ctx, "", nil, exe, s...)
@@ -297,9 +301,17 @@ func (e *env) setupCmd(ctx context.Context, args []string) error {
 	if len(agents) == 0 {
 		fmt.Fprintln(e.sys.Out, "· No he encontrado Claude Code ni OpenCode en este equipo (puedes instalarlos después con posta install …).")
 	}
+	withSkills := false
+	if len(agents) > 0 {
+		withSkills = ask("¿Instalar también las skills de Posta (memoria, hablar con otros agentes, traspasos, seguridad y diagnóstico)?")
+	}
 	for _, a := range agents {
 		if ask("¿Instalar Posta en " + agentLabel[a] + "?") {
-			if err := e.install(ctx, "install", []string{a}); err != nil {
+			args := []string{a}
+			if !withSkills {
+				args = append(args, "--no-skills")
+			}
+			if err := e.install(ctx, "install", args); err != nil {
 				fmt.Fprintf(e.sys.Err, "posta: %s: %v\n", agentLabel[a], err)
 			}
 		}

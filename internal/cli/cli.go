@@ -51,6 +51,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/plugins/inbox"
 	"github.com/AlejandroMoralBermejo/posta/plugins/peers"
 	"github.com/AlejandroMoralBermejo/posta/plugins/tailscale"
+	"github.com/AlejandroMoralBermejo/posta/skills"
 )
 
 // IO es el entorno del proceso; en los tests se sustituye.
@@ -133,9 +134,9 @@ Comandos:
   session start   [--id] [--agent]
   session end     ID [--summary]
   session summary --content C|- [--session]
-  install   claudecode [--dry-run] [--no-mcp] [--config-dir DIR]
+  install   claudecode [--dry-run] [--no-mcp] [--no-skills] [--config-dir DIR]
   uninstall claudecode [--dry-run] [--no-mcp] [--config-dir DIR]
-  install   opencode [--dry-run] [--no-mcp] [--config-dir DIR]   (sustituye a Engram si estaba)
+  install   opencode [--dry-run] [--no-mcp] [--no-skills] [--config-dir DIR]   (sustituye a Engram si estaba)
   uninstall opencode [--dry-run] [--no-mcp] [--config-dir DIR]
   hook claudecode|opencode EVENTO (lo invocan los agentes: guardián, sesión y avisos)
   import engram [--db RUTA] [--dry-run]       importa la memoria de Engram (no la modifica)
@@ -730,6 +731,7 @@ func (e *env) install(ctx context.Context, verb string, args []string) error {
 	f := newFlags(verb)
 	dry := f.Bool("dry-run", false, "")
 	noMCP := f.Bool("no-mcp", false, "")
+	noSkills := f.Bool("no-skills", false, "")
 	configDir := f.String("config-dir", "", "")
 	if _, err := f.parse(args[1:]); err != nil {
 		return err
@@ -744,6 +746,19 @@ func (e *env) install(ctx context.Context, verb string, args []string) error {
 		rep, err = inst.Install(ctx, opts)
 	} else {
 		rep, err = inst.Uninstall(ctx, opts)
+	}
+	if err == nil {
+		if dir, derr := e.skillsDir(args[0], opts); derr == nil {
+			var srep agent.Report
+			switch {
+			case verb == "install" && !*noSkills:
+				srep, err = installSkills(dir, opts.DryRun)
+			case verb == "uninstall":
+				srep = removeSkills(dir, opts.DryRun)
+			}
+			rep.Changes = append(rep.Changes, srep.Changes...)
+			rep.Notes = append(rep.Notes, srep.Notes...)
+		}
 	}
 	for _, c := range rep.Changes {
 		prefix := "✓"
@@ -1147,6 +1162,13 @@ func (e *env) protectedPaths() []string {
 		out = append(out, dir) // la configuración: el agente no puede bajarse la seguridad
 	}
 	out = append(out, e.openCodeInstaller().ProtectedPaths()...) // plugin, MCP y /confiar de OpenCode
+	// Las skills de Posta: un agente engañado podría reescribir posta-seguridad
+	// para quitarse sus propias reglas.
+	for _, a := range []string{"claudecode", "opencode"} {
+		if dir, err := e.skillsDir(a, agent.InstallOptions{}); err == nil {
+			out = append(out, filepath.Join(dir, skills.Prefix))
+		}
+	}
 	return append(out, "/.claude/settings")
 }
 
