@@ -50,7 +50,7 @@ go install github.com/AlejandroMoralBermejo/posta/cmd/posta@latest && posta setu
 **`posta setup`** te pregunta paso a paso:
 
 1. **Skills y agentes:** te pregunta si instalas las **skills de Posta** (lo que tu agente necesita saber para usar Posta: memoria, hablar con otros agentes, traspasos, seguridad y diagnóstico; ver [skills/README.md](../skills/README.md)). Después detecta Claude Code y OpenCode y te pregunta en cuáles instalar Posta. En OpenCode **sustituye a Engram** si lo tenías, de forma reversible.
-2. **Servicio:** arranca Posta con tu sesión. Así recibes mensajes y peticiones de tus otros equipos aunque no tengas ningún agente abierto.
+2. **Servicio:** arranca Posta con tu sesión. Así recibes mensajes y peticiones de tus otros equipos aunque no tengas ningún agente abierto. En **Windows** te ofrece además abrir el cortafuegos solo para Posta y solo por Tailscale (pide permiso de administrador).
 3. **Contraseña de Posta:** la piden las acciones que conceden confianza (sección 7). **Apúntala bien.**
 
 Al terminar, **reinicia tu agente** (o abre una sesión nueva) para que cargue Posta.
@@ -302,6 +302,11 @@ posta upgrade     # instalarla
 | Log del servicio | `daemon.log` en la carpeta de datos | ídem | ídem |
 
 **Windows:**
+- **Cortafuegos.** La primera vez que Posta escucha, Windows pregunta si dejarlo pasar. Si se marca solo «redes públicas», Windows **bloquea** las privadas, y la red de Tailscale es privada. Resultado: tus otros equipos no llegan, aunque `posta service status` diga «en marcha».
+  - Compruébalo con `posta service firewall`.
+  - Arréglalo con `posta service firewall fix`: quita esos bloqueos y crea **una** regla, «Posta (Tailscale)», que deja entrar TCP al puerto de Posta, solo para `posta.exe` y solo desde direcciones de Tailscale. Pide permiso de administrador.
+  - Si cambias `servicio.puerto`, vuelve a ejecutar `fix`.
+  - `posta service firewall remove` quita la regla.
 - Al actualizar, el binario en uso se aparta como `posta.exe.old-…` y se borra solo cuando deja de estar en uso.
 - Claude Code ejecuta los hooks con Git Bash; Posta ya lo tiene en cuenta.
 
@@ -316,6 +321,7 @@ Posta responde siempre con un **código** (además del mensaje). Los más habitu
 | `transport.unavailable` | Tailscale no está en marcha o sin sesión | `tailscale status`; inicia sesión en Tailscale |
 | `transport.peer_not_found` | Ese nombre no está en tu red | `posta net status` para ver los nombres; Posta sugiere el parecido |
 | `transport.unreachable` | El otro equipo está apagado, sin Posta o con el servicio parado | `posta net ping EQUIPO`; en el otro, `posta service install` |
+| `transport.unreachable` … «no contesta» | Además de lo anterior: el **cortafuegos de Windows** del otro equipo lo bloquea (aunque allí `service status` diga «en marcha») | En el otro equipo (Windows): `posta service firewall`; si sale bloqueado o sin regla, `posta service firewall fix` |
 | `peer.not_trusted` | No estáis emparejados, se revocó, o el otro no admite emparejamientos | Sección 3 (emparejar); revisa `seguridad.aceptar_emparejamientos` |
 | `peer.not_found` | No hay ninguna solicitud o par con ese nombre | `posta peers` / `posta peers pending` |
 | `peer.too_many_requests` | Demasiadas solicitudes pendientes | Acepta o rechaza las pendientes |
@@ -337,7 +343,7 @@ La tabla completa, con los códigos de salida y de MCP, está en [errores.md](er
 
 ```text
 Instalar y actualizar   setup · update · upgrade · version · install|uninstall claudecode|opencode
-Red y servicio          net status · net ping EQUIPO · service install|uninstall|status
+Red y servicio          net status · net ping EQUIPO · service install|uninstall|status · service firewall [fix|remove]
 Dispositivos            peers · peers pair|accept|reject|revoke EQUIPO · peers gold|ungold · peers block|unblock
 Mensajes y contexto     msg EQUIPO TEXTO [--to SESIÓN] · send EQUIPO · ask EQUIPO [--mode memorias --query Q]
 Buzón                   inbox [--unread] · inbox read|reply|pin|delete N · inbox wait

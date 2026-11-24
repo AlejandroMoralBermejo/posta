@@ -206,3 +206,42 @@ func TestServeBindsOnlyTheTailnetAddress(t *testing.T) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// Un equipo que no contesta nada (típico de un cortafuegos que descarta las
+// conexiones) da una pista; uno que rechaza la conexión (sin Posta), no (#98).
+func TestSilentPeerHintsAtTheFirewall(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	go func() { // acepta y calla
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.Close() }()
+		}
+	}()
+	port := l.Addr().(*net.TCPAddr).Port
+	a := tailscale.New(&fakeAPI{self: alfa}, "test", tailscale.WithPort(port), tailscale.WithTimeout(200*time.Millisecond))
+	_, err = a.Send(context.Background(), transport.Peer{Name: "beta", Addr: "127.0.0.1"}, transport.Request{Kind: "net.ping.v1"})
+	errstest.AssertCode(t, err, errs.TransportUnreachable)
+	if !strings.Contains(err.Error(), "posta service firewall") {
+		t.Fatalf("sin pista del cortafuegos: %v", err)
+	}
+
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cport := closed.Addr().(*net.TCPAddr).Port
+	_ = closed.Close()
+	b := tailscale.New(&fakeAPI{self: alfa}, "test", tailscale.WithPort(cport), tailscale.WithTimeout(time.Second))
+	_, err = b.Send(context.Background(), transport.Peer{Name: "beta", Addr: "127.0.0.1"}, transport.Request{Kind: "net.ping.v1"})
+	errstest.AssertCode(t, err, errs.TransportUnreachable)
+	if strings.Contains(err.Error(), "cortafuegos") {
+		t.Fatalf("un rechazo no es el cortafuegos: %v", err)
+	}
+}

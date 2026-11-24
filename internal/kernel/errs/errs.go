@@ -69,6 +69,7 @@ var (
 	Internal = def("internal", "Error interno inesperado", ExitInternal, MCPInternal)
 	Invalid  = def("invalid_input", "Entrada inválida", ExitInvalid, MCPInvalidParams)
 	Timeout  = def("timeout", "Se agotó el tiempo de espera sin novedades", ExitUnavailable, MCPUnavailable)
+	Canceled = def("canceled", "El humano canceló la operación (por ejemplo, en la ventana de permisos del sistema)", ExitDenied, MCPDenied)
 
 	StorageNotFound = def("storage.not_found", "La memoria o sesión no existe", ExitNotFound, MCPNotFound)
 	StorageInvalid  = def("storage.invalid_input", "Datos de memoria o sesión inválidos", ExitInvalid, MCPInvalidParams)

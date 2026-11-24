@@ -17,7 +17,7 @@ Ejecuta de arriba abajo y para en el primero que falle (todos son de solo lectur
 
 ```bash
 posta version                 # versión y commit (iguales en los dos equipos)
-posta service status          # ¿está el servicio en marcha y responde?
+posta service status          # ¿está el servicio en marcha y responde? (en Windows, también el cortafuegos)
 posta net status              # ¿Tailscale activo? ¿se ve el otro equipo?
 posta net ping EQUIPO         # ¿el otro tiene Posta en marcha?
 posta peers                   # ¿estáis emparejados (de confianza)?
@@ -32,6 +32,7 @@ posta audit --limit 20        # ¿se rechazó o bloqueó algo?
 | `transport.unavailable` | Tailscale parado o sin sesión | Que el usuario inicie Tailscale (`tailscale status`) |
 | `transport.peer_not_found` | Nombre que no está en la red | `posta net status` para ver nombres; usa el sugerido o el alias |
 | `transport.unreachable` | El otro equipo apagado, sin Posta o con el servicio parado (o reiniciándose por una actualización) | Reintentar en un momento; en el otro equipo, `posta service install` |
+| `transport.unreachable` … «no contesta» | Lo anterior o, si el otro equipo es **Windows**, su cortafuegos descarta las conexiones (allí `service status` puede decir «en marcha» igualmente) | Pide al usuario que en ese equipo mire `posta service firewall` y, si sale bloqueado, ejecute **él** `posta service firewall fix` (pide permiso de administrador; tú no puedes) |
 | `peer.not_trusted` | No emparejados, revocado, en lista negra, o el otro no admite emparejamientos | El usuario empareja: `posta peers pair` / `accept` (contraseña) |
 | `peer.not_found` | No hay par ni solicitud con ese nombre | `posta peers`, `posta peers pending` |
 | `auth.required` | Acción que pide la contraseña de Posta, o se intentó sin terminal (desde un agente) | La ejecuta **el usuario** en su terminal; si no existe, `posta auth set` |
