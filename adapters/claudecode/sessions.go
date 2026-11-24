@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -119,6 +120,48 @@ func (s *Sessions) Resolve(ctx context.Context, addr string) string {
 		}
 	}
 	return ""
+}
+
+// RecentSession es una sesión de este dispositivo para el directorio.
+type RecentSession struct {
+	ID   string
+	Name string
+	Cwd  string
+	Seen time.Time // última actividad: la más reciente entre el registro y su transcript
+}
+
+// Recent devuelve las sesiones con actividad desde since, la más reciente
+// primero (como mucho limit).
+func (s *Sessions) Recent(ctx context.Context, since time.Time, limit int) []RecentSession {
+	rows, err := s.db.QueryContext(ctx, "SELECT id, transcript, cwd, seen_at FROM sessions WHERE seen_at >= ? ORDER BY seen_at DESC",
+		since.Add(-recentWindow).UnixNano())
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = rows.Close() }()
+	var out []RecentSession
+	for rows.Next() {
+		var x RecentSession
+		var transcript string
+		var seen int64
+		if rows.Scan(&x.ID, &transcript, &x.Cwd, &seen) != nil {
+			continue
+		}
+		x.Seen = time.Unix(0, seen)
+		if fi, err := os.Stat(transcript); err == nil && fi.ModTime().After(x.Seen) {
+			x.Seen = fi.ModTime()
+		}
+		if x.Seen.Before(since) {
+			continue
+		}
+		x.Name = TranscriptName(transcript)
+		out = append(out, x)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Seen.After(out[j].Seen) })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out
 }
 
 // Close cierra la base.

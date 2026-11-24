@@ -222,7 +222,7 @@ func TestSessionHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := claudecode.SessionStart(ctx, svc, in, "posta", &out); err != nil {
+	if err := claudecode.SessionStart(ctx, svc, in, "posta", "", &out); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"«posta»", "terminar M2", "Cómo compilar"} {
@@ -231,7 +231,7 @@ func TestSessionHooks(t *testing.T) {
 		}
 	}
 	// resume / compact: la sesión ya existe y no es un error.
-	if err := claudecode.SessionStart(ctx, svc, in, "posta", &bytes.Buffer{}); err != nil {
+	if err := claudecode.SessionStart(ctx, svc, in, "posta", "", &bytes.Buffer{}); err != nil {
 		t.Fatalf("segundo SessionStart: %v", err)
 	}
 	if err := claudecode.SessionEnd(ctx, svc, in); err != nil {

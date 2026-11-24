@@ -144,6 +144,7 @@ Comandos:
   net serve  [--port]             igual que daemon, en primer plano
   net ping   DISPOSITIVO [--port] comprueba que otro dispositivo con Posta responde
   daemon [--port] [--log FICHERO] servicio residente en primer plano
+  sessions [EQUIPO]               sesiones de agente recientes de un equipo (sin EQUIPO: este)
   service install|uninstall|status [--dry-run]  arranque automático con la sesión
   service firewall [fix|remove]   cortafuegos de Windows: ver; dejar entrar solo por Tailscale (UAC)
   inbox [--unread] [--me ID] [--from X] [--text T]   buzón (filtros: para mí, de, texto)
@@ -282,6 +283,8 @@ func run(ctx context.Context, args []string, sys IO) error {
 		return e.daemon(ctx, rest[1:])
 	case "service":
 		return e.service(ctx, rest[1:])
+	case "sessions":
+		return e.sessionsCmd(ctx, rest[1:])
 	case "inbox":
 		return e.inboxCmd(ctx, rest[1:])
 	case "msg":
@@ -899,7 +902,7 @@ func (e *env) sessionHook(ctx context.Context, event string, in claudecode.HookI
 			_ = sess.Record(ctx, in)
 			closeSess()
 		}
-		return claudecode.SessionStart(ctx, svc, in, ProjectName(project), e.sys.Out)
+		return claudecode.SessionStart(ctx, svc, in, ProjectName(project), e.deviceLine(ctx), e.sys.Out)
 	case "session-end":
 		return claudecode.SessionEnd(ctx, svc, in)
 	}
@@ -964,7 +967,7 @@ func (e *env) openCodeHook(ctx context.Context, event string) error {
 		}
 		defer closeFn()
 		if event == "session-start" {
-			return opencode.SessionStart(ctx, svc, in.SessionID, ProjectName(project), e.sys.Out)
+			return opencode.SessionStart(ctx, svc, in.SessionID, ProjectName(project), e.deviceLine(ctx), e.sys.Out)
 		}
 		if g, err := e.openGuard(); err == nil {
 			_ = g.Clear(ctx, in.SessionID)
@@ -1502,9 +1505,17 @@ func (e *env) goldNames(ctx context.Context) []string {
 type aliasNet struct {
 	transport.Transport
 	lookup func(ctx context.Context, alias string) string
+	// self dice si name es este mismo equipo y, si lo es, el error que lo
+	// explica (issue #100: un agente se escribía a sí mismo sin saberlo).
+	self func(ctx context.Context, name string) error
 }
 
 func (a aliasNet) Resolve(ctx context.Context, name string) (transport.Peer, error) {
+	if a.self != nil {
+		if err := a.self(ctx, name); err != nil {
+			return transport.Peer{}, err
+		}
+	}
 	p, err := a.Transport.Resolve(ctx, name)
 	if err == nil {
 		return p, nil
@@ -1520,7 +1531,17 @@ func (a aliasNet) Resolve(ctx context.Context, name string) (transport.Peer, err
 
 // network es el transporte para los comandos que envían a un dispositivo.
 func (e *env) network(port int) transport.Transport {
-	return aliasNet{Transport: e.sys.Network(port), lookup: e.aliasLookup}
+	tr := e.sys.Network(port)
+	return aliasNet{Transport: tr, lookup: e.aliasLookup, self: func(ctx context.Context, name string) error {
+		if tr == nil {
+			return nil
+		}
+		me, err := tr.Self(ctx)
+		if err != nil || !isSelf(me, e.settings().Identity.Alias, name) {
+			return nil
+		}
+		return e.selfError(ctx, me, name)
+	}}
 }
 
 func (e *env) aliasLookup(ctx context.Context, alias string) string {
@@ -2455,7 +2476,9 @@ func (e *env) openInbox(store *sqlitestore.Store) (*inbox.Service, func(), error
 	}
 	if sess, closeSess, err := e.openSessions(); err == nil {
 		svc.SetNamer(sess.Name)
-		svc.SetResolver(sess.Resolve)
+		list, resolve := localDirectory(sess, store)
+		svc.SetResolver(resolve)
+		svc.SetSessions(list)
 		closers = append(closers, closeSess)
 	}
 	return svc, func() {

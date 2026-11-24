@@ -41,7 +41,7 @@ var Policy = guard.Policy{
 	OwnTool: postaTool,
 	OwnReadOnly: map[string]bool{
 		"mem_search": true, "mem_get_observation": true, "mem_context": true, "mem_current_project": true,
-		"inbox_list": true, "inbox_read": true, "inbox_wait": true,
+		"inbox_list": true, "inbox_read": true, "inbox_wait": true, "sessions_list": true,
 	},
 	TrustWord: TrustCommandName,
 }
