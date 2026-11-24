@@ -145,6 +145,7 @@ Comandos:
   net ping   DISPOSITIVO [--port] comprueba que otro dispositivo con Posta responde
   daemon [--port] [--log FICHERO] servicio residente en primer plano
   service install|uninstall|status [--dry-run]  arranque automático con la sesión
+  service firewall [fix|remove]   cortafuegos de Windows: ver; dejar entrar solo por Tailscale (UAC)
   inbox [--unread] [--me ID] [--from X] [--text T]   buzón (filtros: para mí, de, texto)
   inbox read N                    leer un elemento (envuelto como información externa)
   inbox pin  N                    conservarlo tras reiniciar (memoria permanente)
@@ -1356,8 +1357,10 @@ func (e *env) audit(ctx context.Context, args []string) error {
 // Solo el humano puede ejecutarlos (en su terminal o en el panel); si los
 // lanza un agente, el guardián los bloquea siempre. Leer (posta peers, posta
 // config, config get), QUITAR confianza (ungold, revoke) o los ajustes sin
-// efecto en la seguridad (identidad.alias, buzon.*) sí se permiten.
-var cliTrustCommands = regexp.MustCompile(`\bpeers\s+["']?(gold|accept|block|unblock)\b|\bconfig\s+["']?set\s+["']?(seguridad|servicio)\.|\bauth\s+["']?set\b`)
+// efecto en la seguridad (identidad.alias, buzon.*) sí se permiten. Cambiar
+// el cortafuegos (service firewall fix|remove) también es solo del humano;
+// leerlo (service firewall), no.
+var cliTrustCommands = regexp.MustCompile(`\bpeers\s+["']?(gold|accept|block|unblock)\b|\bconfig\s+["']?set\s+["']?(seguridad|servicio)\.|\bauth\s+["']?set\b|\bservice\s+["']?firewall\s+["']?(fix|remove)\b`)
 
 // withCLITrust añade a la política de un agente los comandos de la CLI que
 // conceden confianza.
@@ -1682,6 +1685,9 @@ func (e *env) configCmd(ctx context.Context, args []string) error {
 		}
 		if strings.HasPrefix(strings.ToLower(pos[1]), "servicio.puerto") {
 			fmt.Fprintln(e.sys.Out, "· el puerto nuevo se aplica al reiniciar el servicio: posta service install")
+			if hostOS == "windows" {
+				fmt.Fprintln(e.sys.Out, "· y abre el puerto nuevo en el cortafuegos: posta service firewall fix")
+			}
 		}
 		return nil
 	}
@@ -2246,14 +2252,25 @@ func (e *env) daemon(ctx context.Context, args []string) error {
 	return e.runDaemon(ctx, e.sys.Network(*port), log)
 }
 
+// hostOS es el sistema de este equipo (los tests lo sustituyen).
+var hostOS = runtime.GOOS
+
+// firewall consulta y cambia el cortafuegos de Windows para el ejecutable bin.
+func (e *env) firewall(bin string, port int) service.Firewall {
+	return service.Firewall{Binary: bin, Port: port, Run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		return e.command(ctx, "", nil, name, args...)
+	}}
+}
+
 func (e *env) service(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usageError{"falta el subcomando de service (install, uninstall, status)"}
+		return usageError{"falta el subcomando de service (install, uninstall, status, firewall)"}
 	}
 	f := newFlags("service " + args[0])
 	dry := f.Bool("dry-run", false, "")
 	port := e.port(f)
-	if _, err := f.parse(args[1:]); err != nil {
+	pos, err := f.parse(args[1:])
+	if err != nil {
 		return err
 	}
 	bin, err := e.sys.Executable()
@@ -2290,9 +2307,16 @@ func (e *env) service(ctx context.Context, args []string) error {
 		rep, err := m.Install(ctx)
 		print(rep)
 		if err == nil && !*dry {
+			if hostOS == "windows" {
+				if st, ferr := e.firewall(bin, *port).Status(ctx); ferr == nil && !st.OK() {
+					fmt.Fprintln(e.sys.Out, "· Cortafuegos de Windows:", st.Summary())
+				}
+			}
 			fmt.Fprintf(e.sys.Out, "Log: %s\nComprueba con: posta service status\n", filepath.Join(dir, "daemon.log"))
 		}
 		return err
+	case "firewall":
+		return e.serviceFirewall(ctx, f, e.firewall(bin, *port), pos)
 	case "uninstall":
 		rep, err := m.Uninstall(ctx)
 		print(rep)
@@ -2303,12 +2327,82 @@ func (e *env) service(ctx context.Context, args []string) error {
 			return err
 		}
 		running, detail := e.selfPing(ctx, *port)
-		return e.emit(*f.json, map[string]any{"installed": installed, "running": running, "detail": detail}, func(w io.Writer) {
+		res := map[string]any{"installed": installed, "running": running, "detail": detail}
+		// El ping a uno mismo no pasa por el filtro de entrada: en Windows
+		// hay que mirar el cortafuegos para saber si los demás llegan (#98).
+		fw := ""
+		if hostOS == "windows" {
+			if st, err := e.firewall(bin, *port).Status(ctx); err == nil {
+				fw = st.Summary()
+				res["firewall_ok"] = st.OK()
+			} else {
+				fw = "no se pudo leer (" + err.Error() + ")"
+			}
+			res["firewall"] = fw
+		}
+		return e.emit(*f.json, res, func(w io.Writer) {
 			fmt.Fprintf(w, "Arranque automático: %s\n", map[bool]string{true: "instalado", false: "no instalado (posta service install)"}[installed])
 			fmt.Fprintf(w, "Servicio: %s\n", detail)
+			if fw != "" {
+				fmt.Fprintf(w, "Cortafuegos de Windows: %s\n", fw)
+			}
 		})
 	}
 	return usageError{fmt.Sprintf("subcomando desconocido \"service %s\"", args[0])}
+}
+
+// serviceFirewall: posta service firewall [status|fix|remove] (#98).
+func (e *env) serviceFirewall(ctx context.Context, f flags, fw service.Firewall, pos []string) error {
+	if hostOS != "windows" {
+		fmt.Fprintln(e.sys.Out, "Cortafuegos: no aplica en este sistema (solo el de Windows bloquea a Posta por programa).")
+		return nil
+	}
+	sub := "status"
+	if len(pos) > 0 {
+		sub = pos[0]
+	}
+	switch sub {
+	case "status":
+		st, err := fw.Status(ctx)
+		if err != nil {
+			return err
+		}
+		var blocking []string
+		for _, r := range st.Blocking() {
+			blocking = append(blocking, r.Display)
+		}
+		return e.emit(*f.json, map[string]any{"ok": st.OK(), "allowed": st.Allowed(), "blocking": blocking, "port": fw.Port, "summary": st.Summary()},
+			func(w io.Writer) { fmt.Fprintln(w, "Cortafuegos de Windows:", st.Summary()) })
+	case "fix":
+		if st, err := fw.Status(ctx); err == nil {
+			for _, r := range st.Blocking() {
+				fmt.Fprintf(e.sys.Out, "· se quitará la regla de bloqueo «%s»\n", r.Display)
+			}
+		}
+		fmt.Fprintf(e.sys.Out, "· se creará «Posta (Tailscale)»: entrada TCP %d, solo %s y solo desde Tailscale (%s)\n",
+			fw.Port, filepath.Base(fw.Binary), strings.Join(service.TailscaleRanges, ", "))
+		fmt.Fprintln(e.sys.Out, "Windows te pedirá permiso de administrador…")
+		if err := fw.Fix(ctx); err != nil {
+			return err
+		}
+		st, err := fw.Status(ctx)
+		if err != nil {
+			return err
+		}
+		if !st.OK() {
+			return errs.Newf(errs.Internal, "tras el cambio, el cortafuegos sigue sin dejar pasar a Posta: %s", st.Summary())
+		}
+		fmt.Fprintln(e.sys.Out, "✓ Cortafuegos de Windows:", st.Summary())
+		return nil
+	case "remove":
+		fmt.Fprintln(e.sys.Out, "Windows te pedirá permiso de administrador…")
+		if err := fw.Remove(ctx); err != nil {
+			return err
+		}
+		fmt.Fprintln(e.sys.Out, "✓ Regla «Posta (Tailscale)» quitada.")
+		return nil
+	}
+	return usageError{fmt.Sprintf("subcomando desconocido \"service firewall %s\" (status, fix, remove)", sub)}
 }
 
 // selfPing comprueba que el servicio de este dispositivo responde por la red.

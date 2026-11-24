@@ -305,7 +305,14 @@ func (t *Transport) Send(ctx context.Context, to transport.Peer, req transport.R
 	hr.Header.Set("X-Posta-Version", t.version)
 	res, err := t.client.Do(hr)
 	if err != nil {
-		return transport.Response{}, errs.Wrap(errs.TransportUnreachable, err, fmt.Sprintf("%s (%s)", to.Name, to.Addr))
+		where := fmt.Sprintf("%s (%s)", to.Name, to.Addr)
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			// Sin respuesta ninguna (ni un rechazo): apagado, o un cortafuegos
+			// que descarta las conexiones; el de Windows es el caso típico (#98).
+			where += ": no contesta (apagado, sin red, o su cortafuegos lo bloquea; si es Windows, ejecuta allí «posta service firewall»)"
+		}
+		return transport.Response{}, errs.Wrap(errs.TransportUnreachable, err, where)
 	}
 	defer func() { _ = res.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(res.Body, MaxBody+1))

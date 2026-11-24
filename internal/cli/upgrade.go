@@ -321,6 +321,20 @@ func (e *env) setupCmd(ctx context.Context, args []string) error {
 			fmt.Fprintf(e.sys.Err, "posta: servicio: %v\n", err)
 		}
 	}
+	// Antes de que Windows muestre su diálogo del cortafuegos (y alguien
+	// marque solo «redes públicas»), crear la regla exacta que Posta necesita.
+	if hostOS == "windows" {
+		if bin, err := e.sys.Executable(); err == nil {
+			if st, err := e.firewall(bin, e.defaultPort()).Status(ctx); err == nil && !st.OK() {
+				fmt.Fprintln(e.sys.Out, "· Cortafuegos de Windows:", st.Summary())
+				if ask("¿Dejar entrar a tus otros dispositivos por el cortafuegos de Windows (solo por Tailscale y solo al puerto de Posta)? Windows pedirá permiso de administrador.") {
+					if err := e.service(ctx, []string{"firewall", "fix"}); err != nil {
+						fmt.Fprintf(e.sys.Err, "posta: cortafuegos: %v\n", err)
+					}
+				}
+			}
+		}
+	}
 	if path, err := e.authPath(); err == nil && !auth.Exists(path) {
 		fmt.Fprintln(e.sys.Out, "\nLa contraseña de Posta protege la lista dorada, aceptar dispositivos y los cambios de seguridad.")
 		if err := e.authCmd(ctx, []string{"set"}); err != nil {
