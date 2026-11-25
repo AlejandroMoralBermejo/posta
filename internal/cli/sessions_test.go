@@ -31,7 +31,8 @@ func pairedPortatilAndPC(t *testing.T) (linux, pc device) {
 
 const desktopID = "2357d829-daa0-4969-a7cc-1948c4d4270a"
 
-// A: el agente sabe en qué equipo está, y escribirse a sí mismo lo explica.
+// A: el agente sabe en qué equipo está, y escribir a su equipo sin sesión
+// concreta lo explica (con to=, se entrega en local: beacon_test.go).
 func TestAgentKnowsItsDeviceAndCannotMessageItself(t *testing.T) {
 	_, pc := pairedPortatilAndPC(t)
 	ctx := registerSession(t, pc, desktopID, "desktop")

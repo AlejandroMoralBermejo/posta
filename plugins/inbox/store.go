@@ -46,6 +46,10 @@ func OpenSQLite(path string) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, errs.Wrap(errs.StorageFailure, err, "esquema del buzón")
 	}
+	if _, err := db.Exec(beaconSchema); err != nil {
+		_ = db.Close()
+		return nil, errs.Wrap(errs.StorageFailure, err, "esquema de las balizas")
+	}
 	// Migraciones: columnas añadidas después de la primera versión.
 	for col, ddl := range map[string]string{
 		"to_addr":      "ALTER TABLE items ADD COLUMN to_addr TEXT NOT NULL DEFAULT ''",
@@ -175,9 +179,10 @@ func (s *SQLiteStore) Close() error { return s.db.Close() }
 
 // MemoryStore guarda el buzón en memoria.
 type MemoryStore struct {
-	mu   sync.Mutex
-	next int64
-	m    map[int64]Item
+	mu      sync.Mutex
+	next    int64
+	m       map[int64]Item
+	beacons []memBeacon
 }
 
 // NewMemoryStore crea un buzón vacío en memoria.

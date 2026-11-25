@@ -145,6 +145,8 @@ Comandos:
   net ping   DISPOSITIVO [--port] comprueba que otro dispositivo con Posta responde
   daemon [--port] [--log FICHERO] servicio residente en primer plano
   sessions [EQUIPO]               sesiones de agente recientes de un equipo (sin EQUIPO: este)
+  beacon emit --me ID [--note T]  baliza de encuentro: un código corto para que otra sesión te encuentre
+  beacon find CÓDIGO --me ID      busca una baliza en tus equipos y saluda a la sesión que la emitió
   service install|uninstall|status [--dry-run]  arranque automático con la sesión
   service firewall [fix|remove]   cortafuegos de Windows: ver; dejar entrar solo por Tailscale (UAC)
   inbox [--unread] [--me ID] [--from X] [--text T]   buzón (filtros: para mí, de, texto)
@@ -285,6 +287,8 @@ func run(ctx context.Context, args []string, sys IO) error {
 		return e.service(ctx, rest[1:])
 	case "sessions":
 		return e.sessionsCmd(ctx, rest[1:])
+	case "beacon":
+		return e.beaconCmd(ctx, rest[1:])
 	case "inbox":
 		return e.inboxCmd(ctx, rest[1:])
 	case "msg":
@@ -371,7 +375,8 @@ func (e *env) mcp(ctx context.Context) error {
 	svc := memory.New(store, events.NewBus(nil))
 	port := e.defaultPort()
 	network := func() transport.Transport { return e.network(port) }
-	return mcpserver.New(svc, project, kernel.Version, mcpserver.WithInbox(box), mcpserver.WithNetwork(network)).Run(ctx, &mcp.StdioTransport{})
+	return mcpserver.New(svc, project, kernel.Version, mcpserver.WithInbox(box), mcpserver.WithNetwork(network),
+		mcpserver.WithPeers(e.trustedPeerNames)).Run(ctx, &mcp.StdioTransport{})
 }
 
 // ---- utilidades de flags -------------------------------------------------------
@@ -1505,15 +1510,18 @@ func (e *env) goldNames(ctx context.Context) []string {
 type aliasNet struct {
 	transport.Transport
 	lookup func(ctx context.Context, alias string) string
-	// self dice si name es este mismo equipo y, si lo es, el error que lo
-	// explica (issue #100: un agente se escribía a sí mismo sin saberlo).
-	self func(ctx context.Context, name string) error
+	// self dice si name nombra a este mismo equipo (issue #100) y devuelve
+	// este equipo.
+	self func(ctx context.Context, name string) (transport.Peer, bool)
+	// local atiende lo enviado a este mismo equipo sin pasar por la red
+	// (issue #102: entrega entre sesiones del mismo equipo).
+	local func(ctx context.Context, me transport.Peer, req transport.Request) (transport.Response, error)
 }
 
 func (a aliasNet) Resolve(ctx context.Context, name string) (transport.Peer, error) {
 	if a.self != nil {
-		if err := a.self(ctx, name); err != nil {
-			return transport.Peer{}, err
+		if me, ok := a.self(ctx, name); ok {
+			return me, nil
 		}
 	}
 	p, err := a.Transport.Resolve(ctx, name)
@@ -1529,19 +1537,31 @@ func (a aliasNet) Resolve(ctx context.Context, name string) (transport.Peer, err
 	return p, err
 }
 
+// Send entrega lo dirigido a este mismo equipo en local; el ping va por la
+// red (comprueba el servicio).
+func (a aliasNet) Send(ctx context.Context, p transport.Peer, req transport.Request) (transport.Response, error) {
+	if a.local != nil && req.Kind != daemon.PingKind {
+		if me, err := a.Self(ctx); err == nil && p.ID != "" && p.ID == me.ID {
+			return a.local(ctx, me, req)
+		}
+	}
+	return a.Transport.Send(ctx, p, req)
+}
+
 // network es el transporte para los comandos que envían a un dispositivo.
 func (e *env) network(port int) transport.Transport {
 	tr := e.sys.Network(port)
-	return aliasNet{Transport: tr, lookup: e.aliasLookup, self: func(ctx context.Context, name string) error {
-		if tr == nil {
-			return nil
-		}
-		me, err := tr.Self(ctx)
-		if err != nil || !isSelf(me, e.settings().Identity.Alias, name) {
-			return nil
-		}
-		return e.selfError(ctx, me, name)
-	}}
+	if tr == nil {
+		return aliasNet{Transport: tr, lookup: e.aliasLookup}
+	}
+	return aliasNet{Transport: tr, lookup: e.aliasLookup, local: e.deliverHere,
+		self: func(ctx context.Context, name string) (transport.Peer, bool) {
+			me, err := tr.Self(ctx)
+			if err != nil || !isSelf(me, e.settings().Identity.Alias, name) {
+				return transport.Peer{}, false
+			}
+			return me, true
+		}}
 }
 
 func (e *env) aliasLookup(ctx context.Context, alias string) string {

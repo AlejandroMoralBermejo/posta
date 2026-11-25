@@ -123,6 +123,11 @@ func (c Config) route(self transport.Peer) transport.Handler {
 				c.logf("directorio de sesiones pedido por %s (%s)", from.Name, from.User)
 				return c.Inbox.HandleSessions(ctx, from, req)
 			}
+		case inbox.KindBeaconFind:
+			if c.Inbox != nil {
+				c.logf("búsqueda de baliza de %s (%s)", from.Name, from.User)
+				return c.Inbox.HandleBeacon(ctx, from, req)
+			}
 		case inbox.KindDeliver:
 			if c.Inbox != nil {
 				c.logf("entrega en el buzón de %s (%s)", from.Name, from.User)

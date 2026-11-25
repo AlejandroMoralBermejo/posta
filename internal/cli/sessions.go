@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/errs"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/ports/transport"
 	"github.com/AlejandroMoralBermejo/posta/internal/kernel/sqlitestore"
+	"github.com/AlejandroMoralBermejo/posta/internal/mcpserver"
 	"github.com/AlejandroMoralBermejo/posta/plugins/inbox"
 	"github.com/AlejandroMoralBermejo/posta/plugins/peers"
 )
@@ -97,6 +99,29 @@ func localDirectory(cc *claudecode.Sessions, store *sqlitestore.Store) (inbox.Se
 
 // trustedPeers son los otros equipos de confianza («nombre (alias «x»)»).
 func (e *env) trustedPeers(ctx context.Context) []string {
+	var out []string
+	for _, r := range e.trustedRecords(ctx) {
+		if r.Alias != "" {
+			out = append(out, fmt.Sprintf("%s (alias «%s»)", r.Name, r.Alias))
+		} else {
+			out = append(out, r.Name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// trustedPeerNames son los nombres en la red de los equipos de confianza.
+func (e *env) trustedPeerNames(ctx context.Context) []string {
+	var out []string
+	for _, r := range e.trustedRecords(ctx) {
+		out = append(out, r.Name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (e *env) trustedRecords(ctx context.Context) []peers.Record {
 	path, err := e.peersPath()
 	if err != nil {
 		return nil
@@ -110,18 +135,12 @@ func (e *env) trustedPeers(ctx context.Context) []string {
 	if err != nil {
 		return nil
 	}
-	var out []string
+	var out []peers.Record
 	for _, r := range recs {
-		if r.State != peers.StateTrusted {
-			continue
-		}
-		if r.Alias != "" {
-			out = append(out, fmt.Sprintf("%s (alias «%s»)", r.Name, r.Alias))
-		} else {
-			out = append(out, r.Name)
+		if r.State == peers.StateTrusted {
+			out = append(out, r)
 		}
 	}
-	sort.Strings(out)
 	return out
 }
 
@@ -152,9 +171,11 @@ func (e *env) deviceLine(ctx context.Context) string {
 	others := e.trustedPeers(ctx)
 	line := "Este equipo: " + e.selfLabel(self) + ". "
 	if len(others) == 0 {
-		return line + "Aún no hay otros equipos emparejados. msg_send es SOLO para otros equipos."
+		line += "Aún no hay otros equipos emparejados."
+	} else {
+		line += "Tus otros equipos: " + strings.Join(others, ", ") + "."
 	}
-	return line + "Tus otros equipos: " + strings.Join(others, ", ") + ". msg_send es SOLO para esos otros equipos (nunca este)."
+	return line + fmt.Sprintf(" Para otra sesión de ESTE equipo: msg_send(device=%q, to=su nombre o id).", self.Name)
 }
 
 // isSelf: ¿name nombra a este equipo (nombre, nombre completo, IP o alias)?
@@ -175,11 +196,11 @@ func isSelf(self transport.Peer, alias, name string) bool {
 
 // selfError explica que el destino es este mismo equipo.
 func (e *env) selfError(ctx context.Context, self transport.Peer, name string) error {
-	msg := fmt.Sprintf("«%s» es este mismo equipo (estás en %s): Posta envía a tus OTROS equipos", name, e.selfLabel(self))
+	msg := fmt.Sprintf("«%s» es este mismo equipo (estás en %s): para escribir a otra sesión de este equipo indica to= con su nombre o id (sessions_list sin equipo las muestra)", name, e.selfLabel(self))
 	if others := e.trustedPeers(ctx); len(others) > 0 {
-		msg += ": " + strings.Join(others, ", ")
+		msg += "; tus otros equipos: " + strings.Join(others, ", ")
 	}
-	return errs.New(errs.TransportSelf, msg+". Para ver las sesiones de otro equipo: posta sessions EQUIPO (sessions_list)")
+	return errs.New(errs.TransportSelf, msg+". Si no encuentras la sesión: beacon_emit / beacon_find")
 }
 
 // sessionsCmd: posta sessions [EQUIPO].
@@ -245,4 +266,99 @@ func (e *env) localSessionList(ctx context.Context) []inbox.SessionInfo {
 	}
 	list, _ := localDirectory(cc, store)
 	return list(ctx)
+}
+
+// deliverHere atiende lo enviado a este mismo equipo sin pasar por la red
+// (issue #102): mensajes y traspasos a OTRA sesión de este equipo (to
+// obligatorio), su directorio y sus balizas.
+func (e *env) deliverHere(ctx context.Context, me transport.Peer, req transport.Request) (transport.Response, error) {
+	switch req.Kind {
+	case inbox.KindDeliver, inbox.KindSessions, inbox.KindBeaconFind:
+	default:
+		return transport.Response{}, e.selfError(ctx, me, me.Name)
+	}
+	var d inbox.Delivery
+	if req.Kind == inbox.KindDeliver {
+		if err := json.Unmarshal(req.Payload, &d); err != nil {
+			return transport.Response{}, errs.Wrap(errs.Invalid, err, "entrega mal formada")
+		}
+		if strings.TrimSpace(d.To) == "" {
+			return transport.Response{}, e.selfError(ctx, me, me.Name)
+		}
+	}
+	store, _, err := e.openStore()
+	if err != nil {
+		return transport.Response{}, err
+	}
+	defer func() { _ = store.Close() }()
+	box, closeBox, err := e.openInbox(store)
+	if err != nil {
+		return transport.Response{}, err
+	}
+	defer closeBox()
+	switch req.Kind {
+	case inbox.KindSessions:
+		return box.HandleSessions(ctx, me, req)
+	case inbox.KindBeaconFind:
+		return box.HandleBeacon(ctx, me, req)
+	}
+	if from := strings.TrimSpace(d.FromSession); from != "" {
+		to := box.ResolveSession(ctx, d.To)
+		if to != "" && (strings.EqualFold(to, from) || strings.EqualFold(to, box.ResolveSession(ctx, from))) {
+			return transport.Response{}, errs.Newf(errs.TransportSelf, "«%s» es tu propia sesión: escribe a OTRA sesión (sessions_list)", d.To)
+		}
+	}
+	return box.Handle(ctx, me, req)
+}
+
+// beaconCmd: posta beacon emit|find.
+func (e *env) beaconCmd(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return usageError{"beacon necesita un subcomando: emit o find"}
+	}
+	f := newFlags("beacon " + args[0])
+	port := e.port(f)
+	me := f.String("me", "", "")
+	note := f.String("note", "", "")
+	pos, err := f.parse(args[1:])
+	if err != nil {
+		return err
+	}
+	store, _, err := e.openStore()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	box, closeBox, err := e.openInbox(store)
+	if err != nil {
+		return err
+	}
+	defer closeBox()
+	switch args[0] {
+	case "emit":
+		b, err := box.EmitBeacon(ctx, *me, *note)
+		if err != nil {
+			return err
+		}
+		return e.emit(*f.json, mcpserver.BeaconEmitOut{Beacon: b, Instruction: inbox.BeaconInstruction(b)}, func(w io.Writer) {
+			fmt.Fprintf(w, "Baliza %s (caduca a las %s).\nPídele al otro agente: «busca la baliza %s».\n", b.Code, b.Expires.Local().Format("15:04"), b.Code)
+		})
+	case "find":
+		if len(pos) != 1 {
+			return usageError{"beacon find necesita el código de la baliza"}
+		}
+		found, err := inbox.Rendezvous(ctx, box, e.network(*port), e.trustedPeerNames(ctx), pos[0], *me)
+		if err != nil {
+			return err
+		}
+		return e.emit(*f.json, found, func(w io.Writer) {
+			s := inbox.SessionInfo{ID: found.Session, Name: found.Name}
+			fmt.Fprintf(w, "Baliza %s: sesión %s en %s. Saludo enviado (#%d).\n", found.Code, s.Label(), found.Device, found.GreetingID)
+			if found.Note != "" {
+				fmt.Fprintf(w, "Nota: %s\n", found.Note)
+			}
+			fmt.Fprintf(w, "Escríbele con: posta msg %s - --to %s --me %s\n", found.Device, found.Session, *me)
+		})
+	}
+	return usageError{fmt.Sprintf("subcomando desconocido \"beacon %s\" (emit, find)", args[0])}
 }

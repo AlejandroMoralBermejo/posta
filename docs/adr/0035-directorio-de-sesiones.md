@@ -6,6 +6,8 @@ supersedes: null
 
 # ADR 0035 — Identidad del equipo y directorio de sesiones
 
+> Enmendada por [ADR 0036](0036-baliza-y-entrega-local.md): ahora sí se entrega entre sesiones del mismo equipo, siempre con `to`.
+
 ## Contexto
 
 Prueba real del 24-11: dos sesiones de Claude Code **en el mismo PC** («desktop» y «Harness»).
