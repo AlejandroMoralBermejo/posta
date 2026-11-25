@@ -41,6 +41,7 @@ Cada decisión de diseño relevante tiene un ADR. Un ADR **nunca se borra**: si 
 | [0033](0033-skills.md) | Skills de Posta para los agentes | accepted |
 | [0034](0034-cortafuegos-windows.md) | Cortafuegos de Windows | accepted |
 | [0035](0035-directorio-de-sesiones.md) | Identidad del equipo y directorio de sesiones | accepted |
+| [0036](0036-baliza-y-entrega-local.md) | Baliza de encuentro y entrega local | accepted |
 
 ## Plantilla
 

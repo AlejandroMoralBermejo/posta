@@ -154,7 +154,16 @@ posta msg pc "¿has terminado el test?" --to "Contexto de Posta"
 Los agentes hacen lo mismo con `sessions_list`: así encuentran la sesión a la que escribir **sin que tengas que pasarles ids**.
 
 - Si el nombre o el id no existe en ese equipo, Posta **rechaza** el mensaje (`session.unknown`) y responde con la lista de sesiones que sí hay. Así no se queda en un buzón donde nadie lo leerá.
-- Posta **no** envía mensajes al propio equipo. Cada agente sabe en cuál está, porque el contexto inicial se lo dice («Este equipo: pc… Tus otros equipos: …»). Si se escribe a sí mismo, recibe `transport.self` con la explicación.
+- **Dos sesiones del mismo equipo** también se escriben por Posta: con el propio equipo como destino, `--to` es obligatorio (`posta msg pc "…" --to Harness` desde el mismo PC). Se entrega en local, sin red, con su aviso y envuelto igual. Cada agente sabe en qué equipo está porque el contexto inicial se lo dice («Este equipo: pc… Tus otros equipos: …»).
+
+**Baliza: cuando no se encuentran.** Si un agente no da con la otra sesión (sin nombre, dos parecidas…), pídele que **emita una baliza**. Te dará un código corto que caduca en 30 minutos. Ve al otro agente y dile «**busca la baliza K7Q-4MX**»: la encuentra en cualquiera de tus equipos emparejados (o en el mismo) y saluda a la sesión emisora con su id. Desde ese momento se escriben solos.
+
+```bash
+posta beacon emit --me ID-DE-SESIÓN --note "coordinar la release"   # → Baliza K7Q-4MX
+posta beacon find K7Q-4MX --me OTRO-ID                              # en el otro equipo (o sesión)
+```
+
+La baliza **solo dice dónde está una sesión**: no concede confianza, solo la consultan tus equipos emparejados y el código lo transportas tú.
 
 ## 6. Pasar contexto entre dispositivos
 
@@ -328,8 +337,9 @@ Posta responde siempre con un **código** (además del mensaje). Los más habitu
 | `transport.peer_not_found` | Ese nombre no está en tu red | `posta net status` para ver los nombres; Posta sugiere el parecido |
 | `transport.unreachable` | El otro equipo está apagado, sin Posta o con el servicio parado | `posta net ping EQUIPO`; en el otro, `posta service install` |
 | `transport.unreachable` … «no contesta» | Además de lo anterior: el **cortafuegos de Windows** del otro equipo lo bloquea (aunque allí `service status` diga «en marcha») | En el otro equipo (Windows): `posta service firewall`; si sale bloqueado o sin regla, `posta service firewall fix` |
-| `transport.self` | El destino es **este mismo equipo** (por nombre, alias o IP) | Escribe a otro equipo; las sesiones de un mismo equipo no se escriben por Posta |
+| `transport.self` | El destino es **este mismo equipo** sin `--to`, o la propia sesión | Indica `--to` con otra sesión de este equipo (`posta sessions`), o escribe a otro equipo |
 | `session.unknown` | En el equipo destino no hay ninguna sesión con ese nombre o id | Elige una de la lista que trae el error (o `posta sessions EQUIPO`), o envía sin `--to` |
+| `beacon.unknown` | Ninguno de tus equipos tiene esa baliza activa | Comprueba el código; las balizas caducan a los 30 minutos: pide otra |
 | `peer.not_trusted` | No estáis emparejados, se revocó, o el otro no admite emparejamientos | Sección 3 (emparejar); revisa `seguridad.aceptar_emparejamientos` |
 | `peer.not_found` | No hay ninguna solicitud o par con ese nombre | `posta peers` / `posta peers pending` |
 | `peer.too_many_requests` | Demasiadas solicitudes pendientes | Acepta o rechaza las pendientes |
@@ -353,7 +363,7 @@ La tabla completa, con los códigos de salida y de MCP, está en [errores.md](er
 Instalar y actualizar   setup · update · upgrade · version · install|uninstall claudecode|opencode
 Red y servicio          net status · net ping EQUIPO · service install|uninstall|status · service firewall [fix|remove]
 Dispositivos            peers · peers pair|accept|reject|revoke EQUIPO · peers gold|ungold · peers block|unblock
-Mensajes y contexto     sessions [EQUIPO] · msg EQUIPO TEXTO [--to SESIÓN] · send EQUIPO · ask EQUIPO [--mode memorias --query Q]
+Mensajes y contexto     sessions [EQUIPO] · beacon emit|find · msg EQUIPO TEXTO [--to SESIÓN] · send EQUIPO · ask EQUIPO [--mode memorias --query Q]
 Buzón                   inbox [--unread] · inbox read|reply|pin|delete N · inbox wait
 Memoria                 mem save|search|get|update|context · session summary · project
 Seguridad               auth set|status · audit [--event] · audit verify · config [get|set]

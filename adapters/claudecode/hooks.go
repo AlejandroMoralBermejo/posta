@@ -78,6 +78,7 @@ func FormatContext(project, sessionID, device string, c memory.Context) string {
 	}
 	b.WriteString("Memoria: mem_search, mem_get_observation, mem_save, mem_session_summary.\n")
 	b.WriteString("Otros agentes: sessions_list(device) para ver sus sesiones · msg_send(device, text, to=nombre o id de su sesión, me=tu id) · inbox_reply(id, text, me=tu id) · inbox_wait(me=tu id) para escuchar solo lo tuyo.\n")
+	b.WriteString("¿No encuentras la otra sesión? beacon_emit(me=tu id) da un código que el usuario lleva al otro agente; él hace beacon_find(code, me=su id) y os conecta.\n")
 	b.WriteString("Incluye SIEMPRE me=tu id al escribir: así el otro agente puede responderte por id.\n")
 	if len(c.Summaries) > 0 {
 		b.WriteString("\n### Última sesión\n\n")

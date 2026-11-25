@@ -34,8 +34,9 @@ Reglas:
 | `transport.unidentified` | No se pudo identificar al remitente en la red | 6 | -32003 |
 | `transport.peer_not_found` | No hay ningún dispositivo con ese nombre en la red | 3 | -32001 |
 | `transport.unreachable` | El dispositivo no responde (apagado, sin Posta o sin red) | 7 | -32004 |
-| `transport.self` | El destino es este mismo dispositivo: Posta envía a tus otros dispositivos | 4 | -32602 |
+| `transport.self` | El destino es este mismo dispositivo sin una sesión concreta (o tu propia sesión) | 4 | -32602 |
 | `session.unknown` | No hay ninguna sesión con ese id o nombre en el dispositivo de destino | 3 | -32001 |
+| `beacon.unknown` | Ninguno de tus dispositivos tiene una baliza activa con ese código | 3 | -32001 |
 | `transport.unknown_kind` | El dispositivo remoto no atiende ese tipo de petición | 4 | -32602 |
 | `peer.not_trusted` | El dispositivo no está emparejado o se revocó su confianza | 6 | -32003 |
 | `peer.not_found` | No hay ningún par ni solicitud con ese nombre | 3 | -32001 |

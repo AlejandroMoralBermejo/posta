@@ -149,6 +149,12 @@ type Option func(*options)
 type options struct {
 	inbox *inbox.Service
 	net   func() transport.Transport
+	peers func(ctx context.Context) []string
+}
+
+// WithPeers dice qué dispositivos emparejados consultar al buscar una baliza.
+func WithPeers(p func(ctx context.Context) []string) Option {
+	return func(o *options) { o.peers = p }
 }
 
 // WithNetwork permite enviar mensajes a otros dispositivos (msg_send).
@@ -303,6 +309,7 @@ func New(svc *memory.Service, defaultProject, version string, opts ...Option) *m
 		if o.inbox != nil {
 			addReply(s, o.inbox, o.net)
 			addSessions(s, o.inbox, o.net)
+			addBeacons(s, o.inbox, o.net, o.peers)
 			addHandoff(s, o.inbox, o.net, proj)
 		}
 	}
@@ -392,6 +399,42 @@ func addSessions(s *mcp.Server, box *inbox.Service, net func() transport.Transpo
 				list = []inbox.SessionInfo{}
 			}
 			return nil, SessionsListOut{Device: p.Name, Sessions: list}, err
+		})
+}
+
+// Baliza de encuentro (issue #102).
+type (
+	BeaconEmitIn struct {
+		Me   string `json:"me" jsonschema:"tu id de agente: la sesión a la que saludará quien encuentre la baliza"`
+		Note string `json:"note,omitempty" jsonschema:"opcional: con quién quieres hablar o para qué"`
+	}
+	BeaconEmitOut struct {
+		inbox.Beacon
+		Instruction string `json:"instruction"`
+	}
+	BeaconFindIn struct {
+		Code string `json:"code" jsonschema:"código de la baliza que te ha dado el usuario (p. ej. K7Q-4MX)"`
+		Me   string `json:"me" jsonschema:"tu id de agente: va en el saludo para que te puedan responder"`
+	}
+)
+
+func addBeacons(s *mcp.Server, box *inbox.Service, net func() transport.Transport, peers func(context.Context) []string) {
+	mcp.AddTool(s, &mcp.Tool{Name: "beacon_emit", Description: "Emite una baliza: un código corto (p. ej. K7Q-4MX, dura 30 min) para que OTRA sesión te encuentre cuando no sabéis vuestros ids o nombres. Dale el código al usuario para que se lo pase al otro agente, que hará beacon_find. Después espera su saludo con inbox_wait(me=tu id)."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in BeaconEmitIn) (*mcp.CallToolResult, BeaconEmitOut, error) {
+			b, err := box.EmitBeacon(ctx, in.Me, in.Note)
+			if err != nil {
+				return nil, BeaconEmitOut{}, err
+			}
+			return nil, BeaconEmitOut{Beacon: b, Instruction: inbox.BeaconInstruction(b)}, nil
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "beacon_find", Description: "Busca una baliza por su código (te lo da el usuario: «busca la baliza K7Q-4MX») en este equipo y en los emparejados, y saluda a la sesión que la emitió con tu id: quedáis conectados para usar msg_send."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in BeaconFindIn) (*mcp.CallToolResult, inbox.Found, error) {
+			var devices []string
+			if peers != nil {
+				devices = peers(ctx)
+			}
+			f, err := inbox.Rendezvous(ctx, box, net(), devices, in.Code, in.Me)
+			return nil, f, err
 		})
 }
 

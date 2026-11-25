@@ -22,7 +22,7 @@ function dbg(...parts: unknown[]) {
 }
 
 // Herramientas de Posta cuyo parámetro `me` identifica a la sesión que ENVÍA.
-const ME_TOOLS = new Set(["posta_msg_send", "posta_inbox_reply", "posta_handoff_send"]) // en inbox_list/inbox_wait «me» es un filtro: no se toca
+const ME_TOOLS = new Set(["posta_msg_send", "posta_inbox_reply", "posta_handoff_send", "posta_beacon_emit", "posta_beacon_find"]) // en inbox_list/inbox_wait «me» es un filtro: no se toca
 
 type Reply = { decision?: string; reason?: string; context?: string }
 
